@@ -17,6 +17,8 @@
 #define VIB_N 512                /* Vibrato tables: samples per cycle */
 #define WSOLA_GRAIN 2048         /* élastique approximation: 43 ms grains, 50 % overlap */
 #define WSOLA_SEARCH 480         /* +-10 ms */
+#define AA_K 0.5               /* pitching up: anti-alias taps at half a stride either side */
+
 
 /* audio speed of an event: playback rate times the Pitch Shift plug-ins that resample (and so change speed) */
 double event_audio_speed(const VegEvent *e)
@@ -360,10 +362,9 @@ static void cursor_set(Voice *v, int c, double pos)
     cursor_seg(v, c);
 }
 
-static inline void cursor_read(Voice *v, int c, float *l, float *r)
+static inline void cursor_read_at(Voice *v, int c, int32_t i, uint32_t f, float *l, float *r)
 {
-    int32_t i = v->cur[c].i;
-    float t = (float)v->cur[c].f * 2.3283064e-10f;
+    float t = (float)f * 2.3283064e-10f;
     if (i < v->cur[c].lo || i > v->cur[c].hi) {
         cursor_seg(v, c);
         if (i < v->cur[c].lo || i > v->cur[c].hi) { fetch_cubic(v, (double)i + t, l, r); return; }   /* edge / gap / loop seam */
@@ -371,6 +372,27 @@ static inline void cursor_read(Voice *v, int c, float *l, float *r)
     const int16_t *q = v->cur[c].cp + (ptrdiff_t)(i - v->cur[c].cs) * 2;
     *l = ((float)q[0] + (float)(q[2] - q[0]) * t) * (1.0f / 32768.0f);
     *r = ((float)q[1] + (float)(q[3] - q[1]) * t) * (1.0f / 32768.0f);
+}
+
+static inline void cursor_read(Voice *v, int c, float *l, float *r)
+{
+    cursor_read_at(v, c, v->cur[c].i, v->cur[c].f, l, r);
+}
+
+/* a grain read faster than the source's own rate (pitching up) skips samples, and what lies above the new Nyquist folds
+ * back down as a harsh, metallic overtone. This reads through a small low-pass first: [1 2 1] / 4 with its taps half a
+ * stride (aa, 32.32) either side, which removes most of that band (zero at the stride's frequency, -6 dB at the new
+ * Nyquist) for a little top end */
+static inline void cursor_read_aa(Voice *v, int c, int64_t aa, float *l, float *r)
+{
+    int64_t pos = (int64_t)v->cur[c].i * 4294967296LL + v->cur[c].f;
+    float l0, r0, l1, r1, l2, r2;
+    int64_t a = pos - aa, b = pos + aa;
+    cursor_read_at(v, c, (int32_t)((a - (int64_t)(uint32_t)a) / 4294967296LL), (uint32_t)a, &l0, &r0);
+    cursor_read_at(v, c, v->cur[c].i, v->cur[c].f, &l1, &r1);
+    cursor_read_at(v, c, (int32_t)((b - (int64_t)(uint32_t)b) / 4294967296LL), (uint32_t)b, &l2, &r2);
+    *l = 0.25f * (l0 + l2) + 0.5f * l1;
+    *r = 0.25f * (r0 + r2) + 0.5f * r1;
 }
 
 static inline void cursor_step(Voice *v, int c, int32_t si, uint32_t sf)
@@ -520,6 +542,8 @@ static void voice_render(Voice *v, float *out, int from, int to)
     int32_t gsi = (int32_t)floor(gstep);   /* the same as 32.32 fixed point */
     uint32_t gsf = (uint32_t)((gstep - gsi) * 4294967296.0);
     const int XF = 32;                  /* crossfade at a transient, output frames */
+    /* pitching up past 1.2x the source rate: the anti-alias read (half a stride either side) */
+    int64_t aa = gstep >= 1.2 ? (int64_t)(gstep * AA_K * 4294967296.0) : 0;
     for (int j = from; j < to; j++, v->n++) {
         float l, r;
         double vr = 1.0;
@@ -539,6 +563,7 @@ static void voice_render(Voice *v, float *out, int from, int to)
                 double st = gstep * vr;
                 gsi = (int32_t)floor(st);
                 gsf = (uint32_t)((st - gsi) * 4294967296.0);
+                aa = st >= 1.2 ? (int64_t)(st * AA_K * 4294967296.0) : 0;
             }
             if (v->goff >= v->H) { v->goff -= v->H; v->gki++; }
             if (v->gk[1] != v->gki) {
@@ -557,9 +582,12 @@ static void voice_render(Voice *v, float *out, int from, int to)
             float w1, w0, sl, sr;
             if (v->sharp) { w1 = i1 < XF ? (float)i1 * (1.0f / XF) : 1.0f; w0 = 1.0f - w1; }
             else { w1 = v->win ? v->win[i1] : 0.5f; w0 = v->win ? v->win[i0] : 0.5f; }
-            cursor_read(v, 1, &sl, &sr);
+            if (aa) cursor_read_aa(v, 1, aa, &sl, &sr); else cursor_read(v, 1, &sl, &sr);
             l = w1 * sl; r = w1 * sr;
-            if (w0 > 0) { cursor_read(v, 0, &sl, &sr); l += w0 * sl; r += w0 * sr; }
+            if (w0 > 0) {
+                if (aa) cursor_read_aa(v, 0, aa, &sl, &sr); else cursor_read(v, 0, &sl, &sr);
+                l += w0 * sl; r += w0 * sr;
+            }
             cursor_step(v, 0, gsi, gsf);
             cursor_step(v, 1, gsi, gsf);
             v->goff++;

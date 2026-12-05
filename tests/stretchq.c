@@ -98,6 +98,27 @@ static void clicks(const float *x, int n, double speed, double *sharp, int *dup,
     *found = K;
 }
 
+/* harmonic purity: a rich tone (saw, 220 Hz, harmonics up to 20 kHz) pitched; energy in bins on the expected harmonics
+ * (+-3 bins) against everything else, over a Hann window in the middle (dB, higher = cleaner: aliasing and
+ * join artefacts land between the harmonics) */
+static double harm_purity(const float *x, int n, double f0)
+{
+    const int N = 8192;
+    int a = n / 2 - N / 2;
+    if (a < 0) return 0;
+    static double re[4096 + 1];
+    double on = 0, off = 0;
+    for (int k = 1; k < N / 2; k++) {
+        double sr = 0, si = 0, w = 2 * M_PI * k / N;
+        for (int i = 0; i < N; i++) { double h = 0.5 - 0.5 * cos(2 * M_PI * i / N), v = x[2 * (a + i)] * h; sr += v * cos(w * i); si -= v * sin(w * i); }
+        double pw = sr * sr + si * si, fk = (double)k * OUT_RATE / N, hn = fk / f0, d = fabs(hn - floor(hn + 0.5)) * f0;
+        if (fk < f0 * 0.5) continue;
+        if (d <= 3.0 * OUT_RATE / N) on += pw; else off += pw;
+        re[k] = pw;
+    }
+    return 10 * log10(on / (off > 1e-30 ? off : 1e-30));
+}
+
 int main(void)
 {
     g_s.m = calloc(1, sizeof(MediaRt));
@@ -133,6 +154,22 @@ int main(void)
         clicks(b, n, T[t].rate * (double)SR / SR, &sh, &dup, &found);
         free(b);
         printf("%-26s %10.1f %10.1f %5d/%-2d %8.0f\n", T[t].name, pur, sh, dup, found, (ns + ns2) / 2);
+    }
+    {
+        int16_t *saw = malloc(sizeof(int16_t) * 2 * SR * SEC);
+        for (int i = 0; i < SR * SEC; i++) {
+            double v = 0;
+            for (int h = 1; h * 220 < 20000; h++) v += sin(2 * M_PI * 220 * h * i / (double)SR) / h;
+            saw[2 * i] = saw[2 * i + 1] = (int16_t)(9000 * v);
+        }
+        static const double SEM[] = { -12, -5, 4, 7, 12, 19 };
+        printf("\nharmonic purity (saw 220 Hz, elastique), dB:\n");
+        for (int t = 0; t < 6; t++) {
+            int n; double ns;
+            float *a = render(saw, VEG_STRETCH_ELASTIQUE, SEM[t], 1.0, 0, &n, &ns);
+            printf("  %+5.0f semitones %8.1f\n", SEM[t], harm_purity(a, n, 220 * pow(2, SEM[t] / 12.0)));
+            free(a);
+        }
     }
     return 0;
 }

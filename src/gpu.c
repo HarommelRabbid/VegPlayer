@@ -146,37 +146,65 @@ static const char FRAG_LUT_SRC[] =
     "    return float4(saturate(o), c.a) * uTint;\n"
     "}\n";
 
-/* PASS_BLUR: 17 taps along a line (Linear/Gaussian Blur: uDir.xy) or towards a centre (Radial Blur:
- * (texcoord - uDir.zw) * uRad.x), weighted by uW0..uW4 (17 used), then the colour matrix. Taps outside the picture
+/* PASS_BLUR: the 17-tap kernel along a line (Linear/Gaussian Blur: uDir.xy) or towards a centre (Radial Blur:
+ * (texcoord - uDir.zw) * uRad.x), then the colour matrix. The 17 taps are fetched as 9: the centre, and each pair of
+ * neighbours as one bilinear fetch between them (uOff: the pairs' offsets in tap units, uW0/uW1: their weights; the
+ * same sums, at about half the cost). Taps outside the picture
  * count as transparent (the quad is enlarged so the blur spills past the edges, like Vegas); the sum is
  * un-premultiplied so soft edges keep their colour. */
 static const char FRAG_BLUR_SRC[] =
     "float inside(float2 t) { float2 s = step(float2(0.0f, 0.0f), t) * step(t, float2(1.0f, 1.0f)); return s.x * s.y; }\n"
     "float4 main(float2 vTexcoord : TEXCOORD0, uniform sampler2D tex,\n"
     "            uniform float4 uMatR, uniform float4 uMatG, uniform float4 uMatB, uniform float4 uTint,\n"
-    "            uniform float4 uDir, uniform float4 uRad, uniform float4 uW0, uniform float4 uW1, uniform float4 uW2,\n"
-    "            uniform float4 uW3, uniform float4 uW4) : COLOR\n"
+    "            uniform float4 uDir, uniform float4 uRad, uniform float4 uW0, uniform float4 uW1, uniform float4 uOff) : COLOR\n"
     "{\n"
     "    float2 d = (uDir.xy + (vTexcoord - uDir.zw) * uRad.x) * 0.125f;\n"
-    "    float4 c = float4(0.0f, 0.0f, 0.0f, 0.0f);\n"
+    "    float4 c = tex2D(tex, vTexcoord) * (uW0.x * inside(vTexcoord));\n"
     "    float2 t;\n"
-    "    t = vTexcoord - 8.0f * d; c += tex2D(tex, t) * (uW0.x * inside(t));\n"
-    "    t = vTexcoord - 7.0f * d; c += tex2D(tex, t) * (uW0.y * inside(t));\n"
-    "    t = vTexcoord - 6.0f * d; c += tex2D(tex, t) * (uW0.z * inside(t));\n"
-    "    t = vTexcoord - 5.0f * d; c += tex2D(tex, t) * (uW0.w * inside(t));\n"
-    "    t = vTexcoord - 4.0f * d; c += tex2D(tex, t) * (uW1.x * inside(t));\n"
-    "    t = vTexcoord - 3.0f * d; c += tex2D(tex, t) * (uW1.y * inside(t));\n"
-    "    t = vTexcoord - 2.0f * d; c += tex2D(tex, t) * (uW1.z * inside(t));\n"
-    "    t = vTexcoord - d; c += tex2D(tex, t) * (uW1.w * inside(t));\n"
-    "    t = vTexcoord; c += tex2D(tex, t) * (uW2.x * inside(t));\n"
-    "    t = vTexcoord + d; c += tex2D(tex, t) * (uW2.y * inside(t));\n"
-    "    t = vTexcoord + 2.0f * d; c += tex2D(tex, t) * (uW2.z * inside(t));\n"
-    "    t = vTexcoord + 3.0f * d; c += tex2D(tex, t) * (uW2.w * inside(t));\n"
-    "    t = vTexcoord + 4.0f * d; c += tex2D(tex, t) * (uW3.x * inside(t));\n"
-    "    t = vTexcoord + 5.0f * d; c += tex2D(tex, t) * (uW3.y * inside(t));\n"
-    "    t = vTexcoord + 6.0f * d; c += tex2D(tex, t) * (uW3.z * inside(t));\n"
-    "    t = vTexcoord + 7.0f * d; c += tex2D(tex, t) * (uW3.w * inside(t));\n"
-    "    t = vTexcoord + 8.0f * d; c += tex2D(tex, t) * (uW4.x * inside(t));\n"
+    "    t = vTexcoord - uOff.x * d; c += tex2D(tex, t) * (uW0.y * inside(t));\n"
+    "    t = vTexcoord + uOff.x * d; c += tex2D(tex, t) * (uW0.y * inside(t));\n"
+    "    t = vTexcoord - uOff.y * d; c += tex2D(tex, t) * (uW0.z * inside(t));\n"
+    "    t = vTexcoord + uOff.y * d; c += tex2D(tex, t) * (uW0.z * inside(t));\n"
+    "    t = vTexcoord - uOff.z * d; c += tex2D(tex, t) * (uW0.w * inside(t));\n"
+    "    t = vTexcoord + uOff.z * d; c += tex2D(tex, t) * (uW0.w * inside(t));\n"
+    "    t = vTexcoord - uOff.w * d; c += tex2D(tex, t) * (uW1.x * inside(t));\n"
+    "    t = vTexcoord + uOff.w * d; c += tex2D(tex, t) * (uW1.x * inside(t));\n"
+    "    float4 p = float4(c.rgb / max(c.a, 0.0001f), 1.0f);\n"
+    "    float3 o = float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p));\n"
+    "    return float4(saturate(o), c.a) * uTint;\n"
+    "}\n";
+
+/* Linear and Gaussian Blur (a fixed direction): the same 9 taps, their texcoords worked out in the vertex program and
+ * passed as varyings, so the GPU fetches them without waiting on the fragment program (much faster on this GPU than
+ * texcoords computed per pixel) */
+static const char VERTEX_BLURD_SRC[] =
+    "void main(float3 aPosition, float2 aTexcoord, uniform float4x4 wvp, uniform float4 uDir, uniform float4 uOff,\n"
+    "          float4 out vPosition : POSITION, float2 out t0 : TEXCOORD0,\n"
+    "          float2 out t1 : TEXCOORD1, float2 out t2 : TEXCOORD2, float2 out t3 : TEXCOORD3, float2 out t4 : TEXCOORD4,\n"
+    "          float2 out t5 : TEXCOORD5, float2 out t6 : TEXCOORD6, float2 out t7 : TEXCOORD7, float2 out t8 : TEXCOORD8)\n"
+    "{\n"
+    "    vPosition = mul(float4(aPosition.xy, 0.5f, 1.f), wvp) * aPosition.z;\n"
+    "    float2 d = uDir.xy * 0.125f;\n"
+    "    t0 = aTexcoord;\n"
+    "    t1 = aTexcoord - uOff.x * d; t2 = aTexcoord + uOff.x * d;\n"
+    "    t3 = aTexcoord - uOff.y * d; t4 = aTexcoord + uOff.y * d;\n"
+    "    t5 = aTexcoord - uOff.z * d; t6 = aTexcoord + uOff.z * d;\n"
+    "    t7 = aTexcoord - uOff.w * d; t8 = aTexcoord + uOff.w * d;\n"
+    "}\n";
+
+static const char FRAG_BLURD_SRC[] =
+    "float inside(float2 t) { float2 s = step(float2(0.0f, 0.0f), t) * step(t, float2(1.0f, 1.0f)); return s.x * s.y; }\n"
+    "float4 main(float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2, float2 t3 : TEXCOORD3,\n"
+    "            float2 t4 : TEXCOORD4, float2 t5 : TEXCOORD5, float2 t6 : TEXCOORD6, float2 t7 : TEXCOORD7,\n"
+    "            float2 t8 : TEXCOORD8, uniform sampler2D tex,\n"
+    "            uniform float4 uMatR, uniform float4 uMatG, uniform float4 uMatB, uniform float4 uTint,\n"
+    "            uniform float4 uW0, uniform float4 uW1) : COLOR\n"
+    "{\n"
+    "    float4 c = tex2D(tex, t0) * (uW0.x * inside(t0));\n"
+    "    c += tex2D(tex, t1) * (uW0.y * inside(t1)) + tex2D(tex, t2) * (uW0.y * inside(t2));\n"
+    "    c += tex2D(tex, t3) * (uW0.z * inside(t3)) + tex2D(tex, t4) * (uW0.z * inside(t4));\n"
+    "    c += tex2D(tex, t5) * (uW0.w * inside(t5)) + tex2D(tex, t6) * (uW0.w * inside(t6));\n"
+    "    c += tex2D(tex, t7) * (uW1.x * inside(t7)) + tex2D(tex, t8) * (uW1.x * inside(t8));\n"
     "    float4 p = float4(c.rgb / max(c.a, 0.0001f), 1.0f);\n"
     "    float3 o = float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p));\n"
     "    return float4(saturate(o), c.a) * uTint;\n"
@@ -361,7 +389,7 @@ static const char FRAG_RADIAL_SRC[] = WARP_HEAD
     "    float4 c = tex2D(tex, t);\n"
     WARP_TAIL;
 
-#define SHADER_VERSION 6   /* bump when a shader's source changes (new shaders just get compiled once) */
+#define SHADER_VERSION 7   /* bump when a shader's source changes (new shaders just get compiled once) */
 
 typedef struct {
     const char *name, *src;
@@ -369,9 +397,10 @@ typedef struct {
     SceGxmShaderPatcherId id;
     unsigned fp_failed;   /* blend variants that couldn't be made */
     SceGxmFragmentProgram *fp[BLEND_COUNT];
-    const SceGxmProgramParameter *mat[3], *post[3], *tint, *lutp, *dir, *rad, *w[5], *soft, *fxu[4];
+    const SceGxmProgramParameter *mat[3], *post[3], *tint, *lutp, *dir, *rad, *w[5], *soft, *fxu[4], *off;
     int tex_unit, lut_unit;
     int ok;
+    SceGxmProgram *vgxp;   /* the vertex program its varyings come from (NULL: the common one) */
 } FProg;
 
 static FProg g_fp[PASS_COUNT] = {
@@ -388,6 +417,12 @@ static FProg g_fp[PASS_COUNT] = {
     { .name = "cookie", .src = FRAG_COOKIE_SRC },
     { .name = "radial", .src = FRAG_RADIAL_SRC },
 };
+/* Linear / Gaussian Blur with fetches set up in the vertex program (an extra pass, not in g_fp: chosen at draw time) */
+static FProg g_blurd = { .name = "blurd", .src = FRAG_BLURD_SRC };
+static SceGxmProgram *g_bv_gxp;
+static SceGxmShaderPatcherId g_bv_id;
+static SceGxmVertexProgram *g_bv_prog;
+static const SceGxmProgramParameter *g_bv_wvp, *g_bv_dir, *g_bv_off;
 static SceGxmProgram *g_vprog_gxp;
 static SceGxmShaderPatcherId g_vid;
 static SceGxmVertexProgram *g_vprog;
@@ -447,6 +482,9 @@ static int load_or_compile(void)
         g_fp[i].gxp = load_gxp(path);
         if (!g_fp[i].gxp) missing = 1;
     }
+    gxp_path(path, sizeof path, "blurd", 'v'); g_bv_gxp = load_gxp(path);
+    gxp_path(path, sizeof path, "blurd", 'f'); g_blurd.gxp = load_gxp(path);
+    if (!g_bv_gxp || !g_blurd.gxp) missing = 1;
     if (!missing) return 0;
     int r = shark_init(NULL);
     if (r < 0) {
@@ -462,6 +500,9 @@ static int load_or_compile(void)
         g_fp[i].gxp = compile_one(g_fp[i].src, SHARK_FRAGMENT_SHADER, path);
         if (!g_fp[i].gxp) LOG("gpu: the %s shader failed to compile", g_fp[i].name);
     }
+    if (!g_bv_gxp) { gxp_path(path, sizeof path, "blurd", 'v'); g_bv_gxp = compile_one(VERTEX_BLURD_SRC, SHARK_VERTEX_SHADER, path); }
+    if (!g_blurd.gxp) { gxp_path(path, sizeof path, "blurd", 'f'); g_blurd.gxp = compile_one(FRAG_BLURD_SRC, SHARK_FRAGMENT_SHADER, path); }
+    if (!g_bv_gxp || !g_blurd.gxp) LOG("gpu: the blurd shaders failed to compile (blurs use the general pass)");
     shark_end();
     LOG("gpu: shaders compiled and cached in " SHADER_DIR);
     if (!g_vprog_gxp || !g_fp[PASS_MATRIX].gxp) { snprintf(g_status, sizeof g_status, "shader compilation failed (see log)"); return -1; }
@@ -514,7 +555,7 @@ static int make_fp(FProg *f, int bl)
     bi.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
     bi.alphaDst = bl == BLEND_COPY ? SCE_GXM_BLEND_FACTOR_ZERO : SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     if (sceGxmShaderPatcherCreateFragmentProgram(vita2d_get_shader_patcher(), f->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-                                                 SCE_GXM_MULTISAMPLE_NONE, &bi, g_vprog_gxp, &f->fp[bl]) < 0) {
+                                                 SCE_GXM_MULTISAMPLE_NONE, &bi, f->vgxp ? f->vgxp : g_vprog_gxp, &f->fp[bl]) < 0) {
         f->fp[bl] = NULL;
         f->fp_failed |= 1u << bl;
         LOG("gpu: %s fragment program (blend %d) creation failed", f->name, bl);
@@ -531,6 +572,7 @@ static int setup_fprog(FProg *f, SceGxmShaderPatcher *sp)
     for (int k = 0; k < 5; k++) f->w[k] = par(f->gxp, W[k]);
     static const char *FXU[4] = { "uFx0", "uFx1", "uFx2", "uFx3" };
     for (int k = 0; k < 4; k++) f->fxu[k] = par(f->gxp, FXU[k]);
+    f->off = par(f->gxp, "uOff");
     f->tint = par(f->gxp, "uTint"); f->lutp = par(f->gxp, "uLut"); f->dir = par(f->gxp, "uDir"); f->rad = par(f->gxp, "uRad"); f->soft = par(f->gxp, "uSoft");
     f->tex_unit = unit_of(f->gxp, "tex");
     f->lut_unit = unit_of(f->gxp, "lut");
@@ -571,6 +613,21 @@ int gpu_init(void)
     if (setup_fprog(&g_fp[PASS_MATRIX], sp) < 0) { snprintf(g_status, sizeof g_status, "effect shader setup failed"); return -1; }
     for (int i = 1; i < PASS_COUNT; i++)
         if (setup_fprog(&g_fp[i], sp) < 0) LOG("gpu: %s shader unavailable (that effect falls back)", g_fp[i].name);
+    /* the directional blur's own vertex program (same vertex layout) */
+    if (g_bv_gxp && g_blurd.gxp && sceGxmProgramCheck(g_bv_gxp) >= 0 && sceGxmShaderPatcherRegisterProgram(sp, g_bv_gxp, &g_bv_id) >= 0) {
+        const SceGxmProgramParameter *bp = par(g_bv_gxp, "aPosition"), *bt = par(g_bv_gxp, "aTexcoord");
+        g_bv_wvp = par(g_bv_gxp, "wvp"); g_bv_dir = par(g_bv_gxp, "uDir"); g_bv_off = par(g_bv_gxp, "uOff");
+        SceGxmVertexAttribute ba[2];
+        memcpy(ba, attr, sizeof ba);
+        if (bp && bt && g_bv_wvp && g_bv_dir && g_bv_off) {
+            ba[0].regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(bp);
+            ba[1].regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(bt);
+            if (sceGxmShaderPatcherCreateVertexProgram(sp, g_bv_id, ba, 2, &stream, 1, &g_bv_prog) >= 0) {
+                g_blurd.vgxp = g_bv_gxp;
+                if (setup_fprog(&g_blurd, sp) < 0) LOG("gpu: blurd shader unavailable (blurs use the general pass)");
+            }
+        }
+    }
     g_shaders_ok = 1;
     int nok = 0;
     for (int i = PASS_HSL; i < PASS_COUNT; i++) nok += g_fp[i].ok;
@@ -591,6 +648,11 @@ void gpu_fini(void)
             if (f->gxp && f->id) sceGxmShaderPatcherUnregisterProgram(sp, f->id);
             f->ok = 0;
         }
+        for (int i = 0; i < BLEND_COUNT; i++) if (g_blurd.fp[i]) sceGxmShaderPatcherReleaseFragmentProgram(sp, g_blurd.fp[i]);
+        if (g_blurd.ok && g_blurd.id) sceGxmShaderPatcherUnregisterProgram(sp, g_blurd.id);
+        g_blurd.ok = 0;
+        if (g_bv_prog) sceGxmShaderPatcherReleaseVertexProgram(sp, g_bv_prog);
+        if (g_bv_id) sceGxmShaderPatcherUnregisterProgram(sp, g_bv_id);
         if (g_vprog) sceGxmShaderPatcherReleaseVertexProgram(sp, g_vprog);
         sceGxmShaderPatcherUnregisterProgram(sp, g_vid);
     }
@@ -603,16 +665,35 @@ const char *gpu_status(void) { return g_status; }
 
 /* ------------------------------------------------------------------ drawing */
 
-static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v);
+static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v, int nv);
+
+/* Deform as a mesh: a grid over the picture, each point moved where Deform puts it (its forward map: a few
+ * multiplications a point, for a few hundred points), drawn with the plain pass. The old way inverted that map for every
+ * pixel in the shader (6 Newton steps each), the slowest thing VegPlayer drew. One triangle strip, rows joined by
+ * repeated points. */
+#define DGX 32
+#define DGY 18
+#define DEFORM_NV (DGY * 2 * (DGX + 1) + 2 * (DGY - 1))
+
+static int is_mesh(const GpuLayer *L)
+{
+    return g_shaders_ok && L->pass == PASS_DEFORM;
+}
+
+static int layer_nv(const GpuLayer *L)
+{
+    return is_mesh(L) ? DEFORM_NV + 4 : 4;   /* + a clearing quad (drawn into a render target) */
+}
 
 void gpu_draw_layer(const GpuLayer *L)
 {
-    vita2d_texture_vertex *v = vita2d_pool_memalign(4 * sizeof(vita2d_texture_vertex), sizeof(vita2d_texture_vertex));
-    if (v) draw_layer_v(L, v);
+    int nv = layer_nv(L);
+    vita2d_texture_vertex *v = vita2d_pool_memalign((unsigned)nv * sizeof(vita2d_texture_vertex), sizeof(vita2d_texture_vertex));
+    if (v) draw_layer_v(L, v, nv);
 }
 
-/* the render-target passes' vertices: a small mapped block of their own */
-#define OWN_VB (64u << 10)
+/* the render-target passes' vertices: a mapped block of their own */
+#define OWN_VB (512u << 10)
 static SceUID g_own_uid = -1;
 static uint8_t *g_own;
 static size_t g_own_used;
@@ -632,16 +713,61 @@ void gpu_draw_layer_own(const GpuLayer *L)
         g_own = b;
     }
     if (g_own_uid < 0) return;
-    size_t need = 4 * sizeof(vita2d_texture_vertex);
+    int nv = layer_nv(L);
+    size_t need = (size_t)nv * sizeof(vita2d_texture_vertex);
     g_own_used = (g_own_used + 15) & ~(size_t)15;
     if (g_own_used + need > OWN_VB) return;
     vita2d_texture_vertex *v = (vita2d_texture_vertex *)(g_own + g_own_used);
     g_own_used += need;
-    draw_layer_v(L, v);
+    draw_layer_v(L, v, nv);
 }
 
-static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v)
+/* Deform's forward map (the parameters of scene.c's fx_params): picture texcoords (u, v) -> where they land, in the
+ * same texcoords: the edge patch blended between its corners, the bowed edges, then the shear */
+static void deform_at(const float *F, float u, float v, float *px, float *py)
 {
+    float t0x = F[0] + (F[2] - F[0]) * u, t0y = F[1] + (F[3] - F[1]) * u;
+    float b0x = F[4] + (F[6] - F[4]) * u, b0y = F[5] + (F[7] - F[5]) * u;
+    float qx = t0x + (b0x - t0x) * v, qy = t0y + (b0y - t0y) * v;
+    float bu = 4.0f * u * (1.0f - u), bv = 4.0f * v * (1.0f - v);
+    float kv = F[8] + (F[9] - F[8]) * v, ku = F[10] + (F[11] - F[10]) * u;
+    qx += ku * bv; qy += kv * bu;
+    *px = qx + F[12] * (qy - 0.5f);
+    *py = qy + F[13] * (qx - 0.5f);
+}
+
+/* the mesh's vertices: texcoords on the grid, positions through the layer's own texcoord -> screen map (affine, from its
+ * first three corners; the depth likewise) */
+static void deform_mesh(const GpuLayer *L, vita2d_texture_vertex *v)
+{
+    float u0 = L->u[0], v0 = L->v[0], du1 = L->u[1] - u0, dv1 = L->v[1] - v0, du2 = L->u[2] - u0, dv2 = L->v[2] - v0;
+    float det = du1 * dv2 - du2 * dv1;
+    if (fabsf(det) < 1e-9f) det = 1e-9f;
+    float q0 = L->q[0] > 0 ? L->q[0] : 1, q1 = L->q[1] > 0 ? L->q[1] : 1, q2 = L->q[2] > 0 ? L->q[2] : 1;
+    int n = 0;
+    for (int r = 0; r < DGY; r++) {
+        if (r) { v[n] = v[n - 1]; n++; }   /* join rows: repeat the last point, then (below) this row's first */
+        for (int c = 0; c <= DGX; c++)
+            for (int k = 0; k < 2; k++) {
+                float tu = (float)c / DGX, tv = (float)(r + k) / DGY, px, py;
+                deform_at(L->fxp, tu, tv, &px, &py);
+                /* screen point of texcoord (px, py): (px, py) = uv0 + a (uv1 - uv0) + b (uv2 - uv0) */
+                float a = ((px - u0) * dv2 - (py - v0) * du2) / det, b = (du1 * (py - v0) - dv1 * (px - u0)) / det;
+                vita2d_texture_vertex *o = &v[n++];
+                o->x = L->x[0] + a * (L->x[1] - L->x[0]) + b * (L->x[2] - L->x[0]);
+                o->y = L->y[0] + a * (L->y[1] - L->y[0]) + b * (L->y[2] - L->y[0]);
+                o->z = q0 + a * (q1 - q0) + b * (q2 - q0);
+                if (o->z < 0.05f) o->z = 0.05f;
+                o->u = tu; o->v = tv;
+                if (r && c == 0 && k == 0) { v[n] = *o; n++; }
+            }
+    }
+}
+
+static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v, int nv)
+{
+    /* a Deform layer cut into pieces (Pan/Crop window): its grid covers the whole picture, drawn with the first piece */
+    if (is_mesh(L) && L->tex_prev) return;
     /* z carries the corner's perspective depth: the vertex program scales the whole clip position by it, so the
      * picture lands where it did and its texcoords are interpolated in perspective (3D Track Motion) */
     for (int i = 0; i < 4; i++) {
@@ -664,20 +790,39 @@ static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v)
         return;
     }
 
+    int mesh = is_mesh(L) && nv >= DEFORM_NV + 4;
     int pass = L->pass >= 0 && L->pass < PASS_COUNT && g_fp[L->pass].ok ? L->pass : PASS_MATRIX;
     if (pass == PASS_LUT && !L->lut) pass = PASS_MATRIX;
+    if (mesh) pass = PASS_MATRIX;   /* the grid does the moving; the pixels just take the colour matrix */
     int bl = L->blend >= 0 && L->blend < BLEND_COUNT ? L->blend : BLEND_NORMAL;
     if (!make_fp(&g_fp[pass], bl)) {   /* no room for that variant: the effect without its pass, or the plain blend */
         if (make_fp(&g_fp[PASS_MATRIX], bl)) pass = PASS_MATRIX;
         else bl = BLEND_NORMAL;
     }
-    const FProg *f = &g_fp[pass];
+    /* the blur's 17 weights as 9 fetches: the centre, then each pair of neighbours (k, k+1) as one bilinear fetch at
+     * their weighted position */
+    float bw[8] = { 0 }, boff[4] = { 0 };
+    int blurd = 0;
+    if (pass == PASS_BLUR) {
+        bw[0] = L->w[8];
+        for (int j = 0; j < 4; j++) {
+            float a = L->w[8 + 2 * j + 1], b = L->w[8 + 2 * j + 2], t = a + b;
+            bw[1 + j] = t;
+            boff[j] = t > 0 ? ((2 * j + 1) * a + (2 * j + 2) * b) / t : (float)(2 * j + 1);
+        }
+        blurd = L->rad[0] == 0 && g_blurd.ok && g_bv_prog && make_fp(&g_blurd, bl);
+    }
+    const FProg *f = blurd ? &g_blurd : &g_fp[pass];
     SceGxmContext *ctx = vita2d_get_context();
-    sceGxmSetVertexProgram(ctx, g_vprog);
+    sceGxmSetVertexProgram(ctx, blurd ? g_bv_prog : g_vprog);
     sceGxmSetFragmentProgram(ctx, f->fp[bl]);
     void *vbuf, *fbuf;
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &vbuf);
-    sceGxmSetUniformDataF(vbuf, g_wvp, 0, 16, g_ortho);
+    if (blurd) {
+        sceGxmSetUniformDataF(vbuf, g_bv_wvp, 0, 16, g_ortho);
+        sceGxmSetUniformDataF(vbuf, g_bv_dir, 0, 4, L->dir);
+        sceGxmSetUniformDataF(vbuf, g_bv_off, 0, 4, boff);
+    } else sceGxmSetUniformDataF(vbuf, g_wvp, 0, 16, g_ortho);
     sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fbuf);
     for (int k = 0; k < 3; k++) if (f->mat[k]) sceGxmSetUniformDataF(fbuf, f->mat[k], 0, 4, L->m + 4 * k);
     sceGxmSetUniformDataF(fbuf, f->tint, 0, 4, L->tint);
@@ -688,7 +833,8 @@ static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v)
     } else if (pass == PASS_BLUR) {
         if (f->dir) sceGxmSetUniformDataF(fbuf, f->dir, 0, 4, L->dir);
         if (f->rad) sceGxmSetUniformDataF(fbuf, f->rad, 0, 4, L->rad);
-        for (int k = 0; k < 5; k++) if (f->w[k]) sceGxmSetUniformDataF(fbuf, f->w[k], 0, 4, L->w + 4 * k);
+        if (f->off) sceGxmSetUniformDataF(fbuf, f->off, 0, 4, boff);
+        for (int k = 0; k < 2; k++) if (f->w[k]) sceGxmSetUniformDataF(fbuf, f->w[k], 0, 4, bw + 4 * k);
     } else if (pass == PASS_SHADOW) {
         sceGxmSetUniformDataF(fbuf, f->soft, 0, 4, L->soft);
     } else if (pass >= PASS_HSL) {
@@ -696,6 +842,24 @@ static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v)
         for (int k = 0; k < 4; k++) if (f->fxu[k]) sceGxmSetUniformDataF(fbuf, f->fxu[k], 0, 4, L->fxp + 4 * k);
     }
     sceGxmSetFragmentTexture(ctx, (unsigned)f->tex_unit, L->tex);
+    if (mesh) {
+        if (bl == BLEND_COPY) {
+            /* into a render target: clear the layer's quad first (transparent), since the grid leaves parts uncovered */
+            static const float zero[4] = { 0, 0, 0, 0 };
+            sceGxmSetUniformDataF(fbuf, f->tint, 0, 4, zero);
+            sceGxmSetVertexStream(ctx, 0, v);
+            sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, vita2d_get_linear_indices(), 4);
+            sceGxmReserveVertexDefaultUniformBuffer(ctx, &vbuf);
+            sceGxmSetUniformDataF(vbuf, g_wvp, 0, 16, g_ortho);
+            sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fbuf);
+            for (int k = 0; k < 3; k++) if (f->mat[k]) sceGxmSetUniformDataF(fbuf, f->mat[k], 0, 4, L->m + 4 * k);
+            sceGxmSetUniformDataF(fbuf, f->tint, 0, 4, L->tint);
+        }
+        deform_mesh(L, v + 4);
+        sceGxmSetVertexStream(ctx, 0, v + 4);
+        sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, vita2d_get_linear_indices(), DEFORM_NV);
+        return;
+    }
     sceGxmSetVertexStream(ctx, 0, v);
     sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, vita2d_get_linear_indices(), 4);
 }
