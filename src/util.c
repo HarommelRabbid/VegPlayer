@@ -161,8 +161,7 @@ int core3_available(void)
     if (th < 0) { LOG("cpu: fourth core not available to apps (0x%08X): audio mixing stays on core 1", th); return 0; }
     if (sceKernelStartThread(th, 0, NULL) < 0) { sceKernelDeleteThread(th); return 0; }
     for (int i = 0; i < 40 && !g_core3_ran; i++) sceKernelDelayThread(5000);
-    if (g_core3_ran) known = 1;
-    else sceKernelTerminateDeleteThread(th);
+    if (g_core3_ran) known = 1;   /* (one that never ran is left: it only sets a flag and exits, should it ever run) */
     LOG(known ? "cpu: fourth core available (CapUnlocker): audio mixing runs there"
               : "cpu: a thread on the fourth core never ran: audio mixing stays on core 1");
     return known;
