@@ -147,6 +147,27 @@ int thread_start(const char *name, int (*fn)(unsigned, void *), void *arg, int p
     return th;
 }
 
+/* the fourth CPU core (CapUnlocker makes it usable by apps): a tiny thread pinned to it has to actually run within
+ * 200 ms, else (no plugin: refused, or never scheduled) it's taken as unavailable. Checked once. */
+static volatile int g_core3_ran;
+static int core3_probe(SceSize args, void *argp) { (void)args; (void)argp; g_core3_ran = 1; return sceKernelExitDeleteThread(0); }
+
+int core3_available(void)
+{
+    static int known = -1;
+    if (known >= 0) return known;
+    known = 0;
+    SceUID th = sceKernelCreateThread("vp_core3", core3_probe, 0x10000100, 4096, 0, 0x80000, NULL);
+    if (th < 0) { LOG("cpu: fourth core not available to apps (0x%08X): audio mixing stays on core 1", th); return 0; }
+    if (sceKernelStartThread(th, 0, NULL) < 0) { sceKernelDeleteThread(th); return 0; }
+    for (int i = 0; i < 40 && !g_core3_ran; i++) sceKernelDelayThread(5000);
+    if (g_core3_ran) known = 1;
+    else sceKernelTerminateDeleteThread(th);
+    LOG(known ? "cpu: fourth core available (CapUnlocker): audio mixing runs there"
+              : "cpu: a thread on the fourth core never ran: audio mixing stays on core 1");
+    return known;
+}
+
 void thread_join(int thid)
 {
     if (thid < 0) return;

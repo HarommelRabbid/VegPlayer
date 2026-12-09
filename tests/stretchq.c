@@ -106,7 +106,7 @@ static double harm_purity(const float *x, int n, double f0)
     const int N = 8192;
     int a = n / 2 - N / 2;
     if (a < 0) return 0;
-    static double re[4096 + 1];
+    
     double on = 0, off = 0;
     for (int k = 1; k < N / 2; k++) {
         double sr = 0, si = 0, w = 2 * M_PI * k / N;
@@ -114,7 +114,6 @@ static double harm_purity(const float *x, int n, double f0)
         double pw = sr * sr + si * si, fk = (double)k * OUT_RATE / N, hn = fk / f0, d = fabs(hn - floor(hn + 0.5)) * f0;
         if (fk < f0 * 0.5) continue;
         if (d <= 3.0 * OUT_RATE / N) on += pw; else off += pw;
-        re[k] = pw;
     }
     return 10 * log10(on / (off > 1e-30 ? off : 1e-30));
 }
@@ -138,6 +137,10 @@ int main(void)
         { "elastique +12 st", VEG_STRETCH_ELASTIQUE, 12, 1, 0 },
         { "elastique -7 st", VEG_STRETCH_ELASTIQUE, -7, 1, 0 },
         { "elastique stretch 0.7x", VEG_STRETCH_ELASTIQUE, 0, 0.7, 0 },
+        { "elastique +7 st", VEG_STRETCH_ELASTIQUE, 7, 1, 0 },
+        { "elastique +19 st", VEG_STRETCH_ELASTIQUE, 19, 1, 0 },
+        { "elastique stretch 0.5x", VEG_STRETCH_ELASTIQUE, 0, 0.5, 0 },
+        { "elastique +12 st 0.7x", VEG_STRETCH_ELASTIQUE, 12, 0.7, 0 },
         { "classic A03 +5 st", VEG_STRETCH_CLASSIC, 5, 1, 2 },
         { "classic A03 stretch 0.7x", VEG_STRETCH_CLASSIC, 0, 0.7, 2 },
     };
@@ -145,12 +148,12 @@ int main(void)
     for (unsigned t = 0; t < sizeof T / sizeof *T; t++) {
         int n; double ns, ns2;
         float *a = render(tone, T[t].method, T[t].semis, T[t].rate, T[t].attr, &n, &ns);
-        if (getenv("DUMP") && atoi(getenv("DUMP")) == (int)t) { FILE *df = fopen("/tmp/claude-0/-home-claude/f259f273-fd16-5a65-bf82-a67ac40623aa/scratchpad/dump.raw", "wb"); fwrite(a, sizeof(float), 2 * (size_t)n, df); fclose(df); }
+        if (getenv("DUMP") && atoi(getenv("DUMP")) == (int)t) { FILE *df = fopen("/home/claude/work/dump.raw", "wb"); fwrite(a, sizeof(float), 2 * (size_t)n, df); fclose(df); }
         double pur = purity(a, n, 440 * pow(2, T[t].semis / 12.0) * (T[t].method == VEG_STRETCH_NONE ? T[t].rate : 1));
         free(a);
         float *b = render(clk, T[t].method, T[t].semis, T[t].rate, T[t].attr, &n, &ns2);
         double sh; int dup, found;
-        if (getenv("DUMPC") && atoi(getenv("DUMPC")) == (int)t) { FILE *df = fopen("/tmp/claude-0/-home-claude/f259f273-fd16-5a65-bf82-a67ac40623aa/scratchpad/dumpc.raw", "wb"); fwrite(b, sizeof(float), 2 * (size_t)n, df); fclose(df); }
+        if (getenv("DUMPC") && atoi(getenv("DUMPC")) == (int)t) { FILE *df = fopen("/home/claude/work/dumpc.raw", "wb"); fwrite(b, sizeof(float), 2 * (size_t)n, df); fclose(df); }
         clicks(b, n, T[t].rate * (double)SR / SR, &sh, &dup, &found);
         free(b);
         printf("%-26s %10.1f %10.1f %5d/%-2d %8.0f\n", T[t].name, pur, sh, dup, found, (ns + ns2) / 2);
@@ -168,6 +171,35 @@ int main(void)
             int n; double ns;
             float *a = render(saw, VEG_STRETCH_ELASTIQUE, SEM[t], 1.0, 0, &n, &ns);
             printf("  %+5.0f semitones %8.1f\n", SEM[t], harm_purity(a, n, 220 * pow(2, SEM[t] / 12.0)));
+            free(a);
+        }
+    }
+    {
+        /* hollowness: grains that don't line up partly cancel where they overlap, so the level dips once per grain
+         * (the hollow, phasey pumping). White noise in (nothing to line up); the output's level in 256-frame blocks
+         * over the middle: spread (std / mean, %; lower = steadier) */
+        int16_t *nz = malloc(sizeof(int16_t) * 2 * SR * SEC);
+        unsigned seed = 12345;
+        for (int i = 0; i < SR * SEC; i++) {
+            seed = seed * 1103515245u + 12345u; int a = (int)((seed >> 16) & 0x7fff) - 16384;
+            seed = seed * 1103515245u + 12345u; int b = (int)((seed >> 16) & 0x7fff) - 16384;
+            nz[2 * i] = (int16_t)a; nz[2 * i + 1] = (int16_t)b;
+        }
+        struct { const char *name; double semis, rate; } N[] = {
+            { "untouched", 0, 1 }, { "stretch 0.5x", 0, 0.5 }, { "stretch 0.7x", 0, 0.7 }, { "+12 st", 12, 1 }, { "-7 st", -7, 1 },
+        };
+        printf("\nlevel steadiness on noise (elastique), spread %%:\n");
+        for (unsigned t = 0; t < sizeof N / sizeof *N; t++) {
+            int n; double ns;
+            float *a = render(nz, N[t].semis == 0 && N[t].rate == 1 ? VEG_STRETCH_NONE : VEG_STRETCH_ELASTIQUE, N[t].semis, N[t].rate, 0, &n, &ns);
+            const int B = 256; double sum = 0, sq = 0; int k = 0;
+            for (int b = n / 4; b + B < 3 * n / 4; b += B, k++) {
+                double e = 0;
+                for (int q = 0; q < B; q++) e += (double)a[2 * (b + q)] * a[2 * (b + q)] + (double)a[2 * (b + q) + 1] * a[2 * (b + q) + 1];
+                e = sqrt(e / B); sum += e; sq += e * e;
+            }
+            double m = sum / k, sd = sqrt(sq / k - m * m);
+            printf("  %-14s %6.1f\n", N[t].name, 100 * sd / m);
             free(a);
         }
     }

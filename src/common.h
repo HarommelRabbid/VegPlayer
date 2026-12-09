@@ -45,6 +45,7 @@ void mutex_destroy(Mutex *m);
 
 int thread_start(const char *name, int (*fn)(unsigned, void *), void *arg, int priority, int stack, int cpu_mask);
 void thread_join(int thid);
+int core3_available(void);   /* the fourth CPU core can run app threads (CapUnlocker); its affinity mask is 0x80000 */
 
 /* settings that the user can change in the options screen (persisted in config.txt) */
 typedef struct {

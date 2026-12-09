@@ -233,6 +233,7 @@ static int special_pass(const VegVfx *v)
     case VFX_DEFORM: return PASS_DEFORM;
     case VFX_COOKIE: return PASS_COOKIE;
     case VFX_SPHERIZE: case VFX_PINCH: return PASS_RADIAL;
+    case VFX_MIRROR: return PASS_MIRROR;
     }
     return -1;
 }
@@ -345,6 +346,129 @@ static void blur_params(const VegVfx *v, GpuLayer *L, float frame_w, float frame
     }
 }
 
+/* ---- smooth blurs. A single pass of 17 taps over a long blur leaves 17 visible copies of the picture (the "blocky"
+ * look), and Gaussian Blur was done along one axis only. Here a Linear or Gaussian Blur becomes stages of its own:
+ *   1. the picture, with room around it for the blur to spill into, halved in size step by step (each step averages
+ *      2x2 texels) down to where one tap step of the blur is about one texel;
+ *   2. the blur at that size: Linear in its one direction; Gaussian across, then down (both axes, each with its own
+ *      amount); every tap then lands next to the last, so the result is continuous;
+ *   3. the layer draws the small result scaled back up (bilinear: smooth, since it is blurred).
+ * Radial Blur keeps the picture's size and runs twice, the second pass 1/8 as long, filling in between the first's
+ * taps. Sizes are rounded to a few steps so render targets get reused from frame to frame. */
+static int rt_bucket(double n)
+{
+    static const int B[] = { 8, 16, 32, 48, 64, 96, 128, 192, 256, 320, 384, 512, 640, 768, 1024 };
+    for (size_t i = 0; i < sizeof B / sizeof B[0]; i++) if (n <= B[i] + 0.5) return B[i];
+    return 1024;
+}
+
+static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *img, int solid,
+                       const float px[4], const float py[4], float frame_w, float frame_h, float frame_x, float frame_y)
+{
+    float ax = px[1] - px[0], ay = py[1] - py[0], bx = px[2] - px[0], by = py[2] - py[0];
+    float det = ax * by - ay * bx;
+    if (fabsf(det) < 1e-3f) return 0;
+    float i00 = by / det, i01 = -bx / det, i10 = -ay / det, i11 = ax / det;
+    int radial = v->type == VFX_RADIALBLUR, gauss = v->type == VFX_GAUSSBLUR;
+    float d1[2] = { 0, 0 }, d2[2] = { 0, 0 }, cen[2] = { 0, 0 };   /* outermost tap (texcoords); radial centre */
+    float ex, ey;
+    if (v->type == VFX_LINEARBLUR) {
+        float a = (float)(v->angle * M_PI / 180.0), len = (float)v->amount * frame_w * 0.5f, sx = cosf(a) * len, sy = -sinf(a) * len;
+        d1[0] = i00 * sx + i01 * sy; d1[1] = i10 * sx + i11 * sy;
+    } else if (gauss) {
+        float sx = (float)v->a * frame_w, sy = (float)v->b * frame_h;
+        d1[0] = i00 * sx; d1[1] = i10 * sx;
+        d2[0] = i01 * sy; d2[1] = i11 * sy;
+    } else if (radial) {
+        float cx = frame_x + (float)v->cx * frame_w - px[0], cy = frame_y + (float)v->cy * frame_h - py[0];
+        cen[0] = i00 * cx + i01 * cy; cen[1] = i10 * cx + i11 * cy;
+    } else return 0;
+    if (radial) ex = ey = (float)v->amount;
+    else { ex = fabsf(d1[0]) + fabsf(d2[0]); ey = fabsf(d1[1]) + fabsf(d2[1]); }
+    if (ex > 2) ex = 2;
+    if (ey > 2) ey = 2;
+    if (ex < 1e-4f && ey < 1e-4f) return 0;
+    float RW = 1 + 2 * ex, RH = 1 + 2 * ey;
+    /* the source's texels: the last earlier stage's target, or the picture (a solid: frame-sized) */
+    float tw = L->nst ? (float)L->rt_w : (float)img->w, th = L->nst ? (float)L->rt_h : (float)img->h;
+    if (solid && !L->nst) { tw = fminf(frame_w, 960); th = fminf(frame_h, 544); }
+    float Fx = tw * RW, Fy = th * RH, sx = 1, sy = 1;
+    if (!radial) {
+        float rx = fmaxf(fabsf(d1[0]), fabsf(d2[0])) * tw, ry = fmaxf(fabsf(d1[1]), fabsf(d2[1])) * th;
+        if (rx > 8) sx = 8 / rx;
+        if (ry > 8) sy = 8 / ry;
+    }
+    if (Fx * sx > 1024) sx = 1024 / Fx;
+    if (Fy * sy > 1024) sy = 1024 / Fy;
+    if (radial && Fx * sx > 768) sx = sy = fminf(sx, 768 / Fx);
+    if (radial && Fy * sy > 768) sx = sy = fminf(sy, 768 / Fy);
+    int Nx = rt_bucket(Fx * sx), Ny = rt_bucket(Fy * sy);
+    /* the stages: halvings, then the blur passes */
+    int lw[8], lh[8], nl = 0;
+    float cx = Fx, cy = Fy;
+    while (nl < 6) {
+        float nx = fmaxf((float)Nx, ceilf(cx / 2)), ny = fmaxf((float)Ny, ceilf(cy / 2));
+        if (nx >= cx - 0.5f && ny >= cy - 0.5f) break;
+        int bw = rt_bucket(nx), bh = rt_bucket(ny);
+        if (bw >= cx - 0.5f && bh >= cy - 0.5f) break;
+        lw[nl] = bw; lh[nl] = bh; nl++;
+        cx = (float)bw; cy = (float)bh;
+    }
+    int nb = radial ? 2 : gauss ? ((fabsf(d1[0]) + fabsf(d1[1]) > 1e-4f) + (fabsf(d2[0]) + fabsf(d2[1]) > 1e-4f)) : 1;
+    int total = nl + nb;
+    if (nb == 0 || sc->nstage + total > MAX_STAGES || (L->nst && L->st0 + L->nst != sc->nstage)) return 0;
+    int first = sc->nstage;
+    int bw_ = nl ? lw[nl - 1] : rt_bucket(Fx * sx), bh_ = nl ? lh[nl - 1] : rt_bucket(Fy * sy);
+    for (int k = 0; k < total; k++) {
+        GpuLayer *G = &sc->stage[sc->nstage++];
+        memset(G, 0, sizeof *G);
+        G->x[0] = 0; G->x[1] = SCREEN_W; G->x[2] = 0; G->x[3] = SCREEN_W;
+        G->y[0] = 0; G->y[1] = 0; G->y[2] = SCREEN_H; G->y[3] = SCREEN_H;
+        int from_src = k == 0;   /* reads the source (picture texcoords: the spill region), else the last target */
+        static const float CU[4] = { 0, 1, 0, 1 }, CV[4] = { 0, 0, 1, 1 };
+        for (int c = 0; c < 4; c++) {
+            G->u[c] = from_src ? (CU[c] ? 1 + ex : -ex) : CU[c];
+            G->v[c] = from_src ? (CV[c] ? 1 + ey : -ey) : CV[c];
+        }
+        cm_identity(G->m); cm_identity(G->m2);
+        G->tint[0] = G->tint[1] = G->tint[2] = G->tint[3] = 1;
+        G->blend = BLEND_COPY; G->fx = 1; G->pass = PASS_BLUR;
+        G->tex = from_src && !L->nst ? &img->tex : NULL;
+        if (k < nl) {   /* a halving: the centre tap only (the bilinear fetch averages 2x2) */
+            G->w[8] = 1;
+            G->rt_w = lw[k]; G->rt_h = lh[k];
+            continue;
+        }
+        G->rt_w = bw_; G->rt_h = bh_;
+        memcpy(G->w, L->w, sizeof G->w);
+        /* direction in this stage's input texcoords: the source's own, or the spill region's */
+        float kx = from_src ? 1 : 1 / RW, ky = from_src ? 1 : 1 / RH;
+        int b = k - nl;
+        if (radial) {
+            G->dir[2] = from_src ? cen[0] : (cen[0] + ex) / RW;
+            G->dir[3] = from_src ? cen[1] : (cen[1] + ey) / RH;
+            G->rad[0] = (float)v->amount * (b == 0 ? 1.0f : 0.125f);
+        } else {
+            const float *d = gauss && (b == 1 || fabsf(d1[0]) + fabsf(d1[1]) <= 1e-4f) ? d2 : d1;
+            G->dir[0] = d[0] * kx; G->dir[1] = d[1] * ky;
+        }
+    }
+    if (!L->nst) L->st0 = first;
+    L->nst += total;
+    /* the layer: the result over the picture's quad grown by the spill, plain colour pass */
+    static const float CU[4] = { 0, 1, 0, 1 }, CV[4] = { 0, 0, 1, 1 };
+    for (int c = 0; c < 4; c++) {
+        float u = CU[c] ? 1 + ex : -ex, w = CV[c] ? 1 + ey : -ey;
+        L->x[c] = px[0] + u * ax + w * bx;
+        L->y[c] = py[0] + u * ay + w * by;
+        L->u[c] = CU[c]; L->v[c] = CV[c];
+    }
+    L->pass = PASS_MATRIX;
+    memset(L->dir, 0, sizeof L->dir); memset(L->rad, 0, sizeof L->rad);
+    L->fx = 1;
+    return 1;
+}
+
 /* the newer effects' shader parameters (gpu.c describes each pass); pw x ph: the picture's own pixels. All measured on
  * VEGAS renders of the effects' presets, with these exceptions: Swirl's centre offset (always 0 in the presets: taken as
  * -1..1 across the picture, y up) and the hue rotation direction of the Secondary Color Corrector (180 degrees in the
@@ -368,6 +492,14 @@ static void fx_params(const VegVfx *v, GpuLayer *L, int pw, int ph)
         float sx = fabsf(q[3]) > 0.001f ? q[3] : 0.001f, sy = fabsf(q[4]) > 0.001f ? q[4] : 0.001f;
         f[0] = 0.5f + 0.5f * q[1]; f[1] = 0.5f - 0.5f * q[2]; f[2] = 0.5f * sx; f[3] = 0.5f * sy;
         f[4] = -15.0f * q[0];
+        break;
+    }
+    case VFX_MIRROR: {
+        /* the angle counts anticlockwise with y up (OFX); 0 = an upright line, the right half showing the left one */
+        float a = q[0] * (float)M_PI / 180.0f;
+        f[0] = q[1]; f[1] = q[2]; f[2] = cosf(a); f[3] = -sinf(a);
+        f[4] = ph > 0 ? (float)pw / (float)ph : 1.0f;
+        for (int k = 0; k < 4; k++) f[8 + k] = q[3 + k];
         break;
     }
     case VFX_SPHERIZE: case VFX_PINCH:
@@ -917,6 +1049,8 @@ static void build(Scene *sc, int buf, double T)
                     G->tex = k == 0 ? &img->tex : NULL;
                 }
             }
+            if (L->pass == PASS_BLUR && ch.special && gpu_shaders_ok())
+                smooth_blur(sc, L, ch.special, img, img == &g_s.white, placed_x, placed_y, g_vw, g_vw * p->height / p->width, g_vx, g_vy);
             int dodge = 0;
             float a = tint[3] * tr->level * (g_cfg.apply_event_level ? e->level : 1.0f);
             /* fades: the event's own fade-in, or the crossfade with the event before it (whichever is longer);
@@ -1040,7 +1174,7 @@ static void build(Scene *sc, int buf, double T)
 
 /* ------------------------------------------------------------------ effect stages (render targets) */
 
-#define RT_MAX 24
+#define RT_MAX 48
 #define RT_BUDGET (48u << 20)
 static struct { vita2d_texture *t; int w, h, used; } g_rt[RT_MAX];
 static int g_nrt;
@@ -1060,6 +1194,21 @@ static vita2d_texture *rt_get(int w, int h)
     for (int i = 0; i < g_nrt; i++) if (!g_rt[i].used && g_rt[i].w == w && g_rt[i].h == h) { g_rt[i].used = 1; return g_rt[i].t; }
     size_t bytes = (size_t)((w + 7) & ~7) * (size_t)h * 4;
     vita2d_texture *t = NULL;
+    if ((g_nrt >= RT_MAX || g_rt_bytes + bytes > RT_BUDGET) && g_nrt > 0) {
+        /* full: drop the targets this frame hasn't used (other sizes, from earlier frames) and try again */
+        int any = 0;
+        for (int i = 0; i < g_nrt; i++) any |= !g_rt[i].used;
+        if (any) {
+            vita2d_wait_rendering_done();
+            int n = 0;
+            for (int i = 0; i < g_nrt; i++) {
+                if (g_rt[i].used) { g_rt[n++] = g_rt[i]; continue; }
+                g_rt_bytes -= (size_t)((g_rt[i].w + 7) & ~7) * (size_t)g_rt[i].h * 4;
+                vita2d_free_texture(g_rt[i].t);
+            }
+            g_nrt = n;
+        }
+    }
     if (g_nrt < RT_MAX && g_rt_bytes + bytes <= RT_BUDGET)
         t = vita2d_create_empty_texture_rendertarget((unsigned)w, (unsigned)h, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
     if (!t) {
@@ -1089,11 +1238,12 @@ int scene_prepass(const Scene *csc)
         int ok = src != NULL;
         for (int k = 0; k < L->nst && ok; k++) {
             GpuLayer *G = &sc->stage[L->st0 + k];
-            vita2d_texture *rt = rt_get(L->rt_w, L->rt_h);
+            int rw = G->rt_w > 0 ? G->rt_w : L->rt_w, rh = G->rt_h > 0 ? G->rt_h : L->rt_h;   /* a stage's own size */
+            vita2d_texture *rt = rt_get(rw, rh);
             if (!rt) { ok = 0; break; }
             G->tex = src;
             vita2d_start_drawing_advanced(rt, 0);
-            sceGxmSetViewport(vita2d_get_context(), L->rt_w * 0.5f, L->rt_w * 0.5f, L->rt_h * 0.5f, -L->rt_h * 0.5f, 0.5f, 0.5f);
+            sceGxmSetViewport(vita2d_get_context(), rw * 0.5f, rw * 0.5f, rh * 0.5f, -rh * 0.5f, 0.5f, 0.5f);
             gpu_draw_layer_own(G);
             vita2d_end_drawing();
             src = &rt->gxm_tex;

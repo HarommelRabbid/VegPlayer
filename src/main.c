@@ -503,6 +503,7 @@ static const char *vfx_type_name(int t)
     case VFX_COOKIE: return "Cookie Cutter";
     case VFX_SPHERIZE: return "Spherize";
     case VFX_PINCH: return "Pinch/Punch";
+    case VFX_MIRROR: return "Mirror";
     case VFX_NOOP: return "no-op (default settings)";
     }
     return NULL;

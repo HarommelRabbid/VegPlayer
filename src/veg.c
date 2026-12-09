@@ -492,6 +492,13 @@ static void lab_or_blur_ofx(VegVfx *v, const char *id, const OfxParam *ps, int n
         const OfxParam *c = ofx_find(ps, np, "Center");
         v->cx = c && c->nv >= 2 ? c->v[0] : 0.5;
         v->cy = c && c->nv >= 2 ? 1.0 - c->v[1] : 0.5;   /* OFX y points up */
+    } else if (ci_contains(id, ":mirror")) {
+        v->type = VFX_MIRROR;
+        const OfxParam *c = ofx_find(ps, np, "Center"), *bg = ofx_find(ps, np, "Background");
+        v->prm[0] = (float)ofx_get(ps, np, "Angle", 0);
+        v->prm[1] = c && c->nv >= 2 ? (float)c->v[0] : 0.5f;
+        v->prm[2] = c && c->nv >= 2 ? (float)(1.0 - c->v[1]) : 0.5f;   /* OFX y points up */
+        for (int k = 0; k < 4; k++) v->prm[3 + k] = bg && k < bg->nv ? (float)bg->v[k] : 0;
     } else if (ci_contains(id, ":spherize")) {
         v->type = VFX_SPHERIZE;
         const OfxParam *c = ofx_find(ps, np, "Center");
@@ -559,7 +566,8 @@ static void ofx_effect(VegVfx *v, const char *id, const OfxParam *ps, int np)
         v->type = VFX_BRICON;
         v->bright = ofx_get(ps, np, "Brightness", 0);
         v->contrast = ofx_get(ps, np, "Contrast", 0);
-    } else if (ci_contains(id, ":labadjust") || ci_contains(id, ":linearblur") || ci_contains(id, ":radialblur") || ci_contains(id, ":gaussianblur") || ci_contains(id, ":spherize")) {
+    } else if (ci_contains(id, ":labadjust") || ci_contains(id, ":linearblur") || ci_contains(id, ":radialblur") || ci_contains(id, ":gaussianblur") || ci_contains(id, ":spherize") ||
+               ci_contains(id, ":mirror")) {
         lab_or_blur_ofx(v, id, ps, np);
     } else if (ci_contains(id, ":colorcorrectorsecondary")) {
         /* the mask: luminance (0..255: low, high, smooth), hue (degrees, as atan2(Cr, Cb) in BT.601 YCbCr: centre,

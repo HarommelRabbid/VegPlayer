@@ -389,6 +389,17 @@ static const char FRAG_RADIAL_SRC[] = WARP_HEAD
     "    float4 c = tex2D(tex, t);\n"
     WARP_TAIL;
 
+/* PASS_MIRROR: the picture reflected across the line through uFx0.xy whose normal is uFx0.zw (measured in pixels:
+ * uFx1.x = width / height); the side the normal points to shows the other side's reflection. Reads outside the
+ * picture show the background colour uFx2 */
+static const char FRAG_MIRROR_SRC[] = WARP_HEAD
+    "    float2 a = float2(uFx1.x, 1.0f);\n"
+    "    float s = dot((vTexcoord - uFx0.xy) * a, uFx0.zw);\n"
+    "    float2 t = vTexcoord - step(0.0f, s) * 2.0f * s * uFx0.zw / a;\n"
+    "    float2 ins = step(float2(0.0f, 0.0f), t) * step(t, float2(1.0f, 1.0f));\n"
+    "    float4 c = lerp(uFx2, tex2D(tex, saturate(t)), ins.x * ins.y);\n"
+    WARP_TAIL;
+
 #define SHADER_VERSION 7   /* bump when a shader's source changes (new shaders just get compiled once) */
 
 typedef struct {
@@ -416,6 +427,7 @@ static FProg g_fp[PASS_COUNT] = {
     { .name = "deform", .src = FRAG_DEFORM_SRC },
     { .name = "cookie", .src = FRAG_COOKIE_SRC },
     { .name = "radial", .src = FRAG_RADIAL_SRC },
+    { .name = "mirror", .src = FRAG_MIRROR_SRC },
 };
 /* Linear / Gaussian Blur with fetches set up in the vertex program (an extra pass, not in g_fp: chosen at draw time) */
 static FProg g_blurd = { .name = "blurd", .src = FRAG_BLURD_SRC };

@@ -102,12 +102,14 @@ Text and noise generators are skipped (as asked). Solid-colour generators are dr
   - Sepia (VEGAS's: desaturate towards the R, G, B average, mix in the tint colour; with Blending Falloff a
     brightness lookup), fitted to all its presets within 0.5/255 on average;
   - Gradient Map (brightness through a gradient texture, mixed by amount);
-  - Linear Blur, Gaussian Blur and Radial Blur (a 17-tap kernel, fetched as 9 bilinear taps; for Linear and Gaussian
-    Blur the tap positions are set up in the vertex program, which this GPU fetches much faster). Like Vegas, blurs act after Pan/Crop on the
+  - Linear Blur, Gaussian Blur (both axes, each with its own amount) and Radial Blur. Linear and Gaussian run as stages
+    of their own: the picture (with room for the blur to spill into) halved step by step down to where one tap step is
+    about a texel, blurred there (Gaussian across, then down), and drawn back up: smooth, with no copies of the picture
+    showing. Radial Blur runs twice at the picture's size, the second pass an eighth as long. Like Vegas, blurs act after Pan/Crop on the
     whole event frame: the amount is relative to the frame and the blur spills past the picture's edges;
   - Swirl and Wave (each pixel's source position computed in the shader), Deform (a 32x18 grid moved through its edge
     patch on the CPU and drawn as a mesh: a few hundred points a frame instead of a per-pixel inversion), Spherize and Pinch/Punch (a pull along the radius inside an ellipse: 1 - 0.8 amount cos(pi r / 2),
-    squared for Pinch/Punch) and Cookie Cutter (all seven shapes, border, feather, cut-out, repeats).
+    squared for Pinch/Punch), Mirror (VEGAS 12+: a reflection across a line at an angle through a centre) and Cookie Cutter (all seven shapes, border, feather, cut-out, repeats).
   Effect settings can be animated (keyframes, with the keyframe types of Pan/Crop). Several of the effects after the first list can be stacked on a layer (up to six): each one past the first is a stage
   of its own, drawn into an offscreen render target of the picture's size before the frame (48 MB of them at most;
   past that a layer keeps only its last effect). All the effects in this list were fitted to VEGAS Pro renders
@@ -144,8 +146,12 @@ Text and noise generators are skipped (as asked). Solid-colour generators are dr
     tone comes out about 78 dB clean (was 29–41 dB), clicks stay sharp and undoubled, at the same CPU cost. Pitching
     up reads grains faster than the source's rate, so they go through a small low-pass ([1 2 1] taps half a stride
     apart) against aliasing: a rich tone's harmonics are 5–8 dB cleaner at +7 to +19 semitones. OLA methods stay
-    weaker pitching up than down (grains re-read what the last one played); larger searches and other grain sizes
-    were measured and made transients worse.
+    weaker pitching up than down (grains re-read what the last one played). Two things keep that in check: an attack
+    ahead fences off the grains before the one that plays it (they end before it, re-aligned within the sound before
+    it), so hits play once (doubled clicks in `tests/stretchq`: +12 semitones 2/7 -> 0/7, +19 7/7 -> 0/7, slowed to
+    0.5x 2/4 -> 0/4); and where two overlapping grains don't fully line up, the mix is lifted by what their partial
+    cancellation loses (their measured correlation), so the level stops dipping once per grain (the hollow, phasey
+    sound; level spread on noise 11 % -> 4 %, slowed down and pitched alike).
   - *Classic*: granular overlap-add with a grain size per Classic mode (A01–A19) and a narrower alignment search.
 - **Pitch Shift plug-in**: *resample* (speed and pitch change together) and *Classic* (preserve duration).
 - **Vibrato plug-in** (Sony Vibrato): the pitch curve drawn in the plug-in (its points, linear in semitones, times

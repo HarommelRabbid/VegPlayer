@@ -502,6 +502,20 @@ int prepare_start(void)
     }
     size_t want = (size_t)(g_cfg.cache_mb > 0 ? g_cfg.cache_mb : 176) << 20;
     size_t images_reserve = 16u << 20;
+    if (g_cfg.cache_mb <= 0) {
+        /* automatic budget: when the project needs more than 176 MB at full size, take more if the system has it free
+         * (a plugin like DMR adds 16 MB), still leaving room for what gets allocated later */
+        SceKernelFreeMemorySizeInfo fm;
+        memset(&fm, 0, sizeof fm);
+        fm.size = sizeof fm;
+        if (sceKernelGetFreeMemorySize(&fm) >= 0) {
+            /* left for later: the 24 MB headroom, effect render targets (up to 48 MB), the export encoder (~32 MB) */
+            long long spare = (long long)fm.size_user + fm.size_cdram - (104ll << 20);
+            long long need = (long long)need_bytes4 + (long long)images_reserve + (2ll << 20);
+            LOG("memory: free %d KB main, %d KB video, %d KB contiguous", fm.size_user >> 10, fm.size_cdram >> 10, fm.size_phycont >> 10);
+            if (need > (long long)want && spare > (long long)want) want = (size_t)(need < spare ? need : spare);
+        }
+    }
     /* keep some RAM for everything else (thread stacks, file buffers, audio decoder work areas) */
     SceUID headroom = sceKernelAllocMemBlock("vp_headroom", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, 24u << 20, NULL);
     size_t got = gpu_arena_reserve(want);

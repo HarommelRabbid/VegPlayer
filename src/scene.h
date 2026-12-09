@@ -7,7 +7,7 @@
 #include "gpu.h"
 
 #define MAX_LAYERS 96
-#define MAX_STAGES 48          /* effect stages drawn into render targets, per scene */
+#define MAX_STAGES 96          /* effect stages drawn into render targets, per scene */
 
 typedef struct {
     double t;

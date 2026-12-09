@@ -57,6 +57,7 @@ typedef struct {
     struct { int32_t i; uint32_t f; int32_t lo, hi, cs; const int16_t *cp; } cur[2];
     int cur_ok;
     int sharp, sharp_next;   /* this / the next grain switch is a transient: a short crossfade, the attack plays once */
+    float rho, rho_next;     /* how alike the two overlapping grains are (normalised correlation at the join, 0..1) */
     double onset;            /* source frame of the last attack placed (later grains must start after it), or -1e18 */
     int64_t fz_in, fz_out;   /* output frames before fz_in / from fz_out on are inside a fade */
     /* Vibrato: the source is read at rate(phase) = 2^(curve(phase) * range / 12) times the normal speed; the phase
@@ -226,6 +227,7 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
     int D = (int)(WSOLA_SEARCH * v->ksrc * (v->mode == 2 ? 1.0 : 0.3)) + 1;
     int npts = v->H / DEC;
     v->sharp_next = 0;
+    v->rho_next = 1.0f;
     if (npts > 256) npts = 256;
     if (npts < 2) return nom;
     int offs[256];
@@ -233,52 +235,73 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
     int span = offs[npts - 1] + 1;
     if (span + 64 > SCR_LEN) return nom;
     if (2 * D + 16 + span > SCR_LEN) D = (SCR_LEN - 16 - span) / 2;
-    int base = ifloor(nom) - D - 8;
-    mono_window(v, base, 2 * D + 16 + span, g_scr);
-
-    /* attack detection on the raw window: 128-frame block energies from the nominal start over the first half */
+    /* ---- attacks (sudden energy jumps): each is played once, from one grain, near its own time.
+     * The grain that hosts an attack is the one whose nominal start comes within a hop before it: that grain is placed
+     * so the attack falls just after its start, and the switch to it is short (v->sharp_next). Grains before the host
+     * must not reach the attack at all: when grains read faster than the source advances (pitching up), a grain
+     * spans up to twice the source its hop covers, and used to play the attack early, which the host then played
+     * again (doubled drums). So an attack ahead sets a fence: this grain starts early enough to end before it, its
+     * read re-aligned within the sound before the attack (the sustain gets stretched, the hit doesn't repeat). */
+    double rd = 2.0 * v->H * p;                         /* source frames a grain reads */
+    double hop = v->H * v->ksrc * v->S;
+    double fence_lim = 1e300;                           /* this grain's latest start */
     {
         const int B = 128;
-        int z = D + 8;                                  /* index of nom in g_scr */
-        /* scan what grain k plays in its first half (H frames at the read rate p) or, when the source advances
-         * faster than that, the whole hop: every attack is then caught by the earliest grain that would play it */
-        double hop = v->H * v->ksrc * v->S, reach = v->H * p > hop ? v->H * p : hop;
-        int lim = 2 * D + 16 + span - z - B;            /* what the window holds after nom */
-        int nb = (int)(reach < lim ? reach : lim) / B;
-        float prev = 0; int np = 0;
-        for (int b = -3; b < 0; b++) {                  /* the 3 blocks before nom */
-            int s0 = z + b * B;
-            if (s0 < 0) continue;
-            float e = 0;
-            for (int q = 0; q < B; q++) e += g_scr[s0 + q] * g_scr[s0 + q];
-            prev += e; np++;
-        }
-        prev = np ? prev / np : 0;
-        /* an attack placed for an earlier grain isn't detected again: scan from just after it */
-        int b0 = 0;
+        int pre = 3 * B;
+        int len = pre + (int)(D + 8 + rd) + B;          /* scan [nom, nom + D + rd]: all grain k could read */
+        if (len > SCR_LEN) len = SCR_LEN;
+        int lo = ifloor(nom) - pre;
+        mono_window(v, lo, len, g_scr);
+        float prev = 0;
+        for (int b = 0; b < 3; b++) { float e = 0; for (int q = 0; q < B; q++) e += g_scr[b * B + q] * g_scr[b * B + q]; prev += e; }
+        prev /= 3;
+        int b0 = 0;   /* an attack placed for an earlier grain isn't detected again: scan from just after it */
         if (v->onset > nom - 4 * B) { double ob = (v->onset + 32 * p - nom) / B; b0 = ob > 0 ? (int)ob + 1 : 0; }
+        int nb = (len - pre) / B;
         for (int b = b0; b < nb; b++) {
-            int s0 = z + b * B;
+            int s0 = pre + b * B;
             float e = 0, pk = 0;
             for (int q = 0; q < B; q++) { float a = g_scr[s0 + q]; e += a * a; if (fabsf(a) > pk) pk = fabsf(a); }
             if (e > 8.0f * prev + 0.02f * B * 1e-3f && e > B * 2e-4f) {   /* a jump of 9 dB+ above about -37 dBFS */
                 int q = 0;
                 while (q < B && fabsf(g_scr[s0 + q]) < 0.5f * pk) q++;   /* where it starts within the block */
-                int onset = base + s0 + q;
-                v->sharp_next = 1;
-                v->onset = onset;
-                return (double)onset - 48.0 * p;            /* the attack 48 output frames into the new grain */
+                int onset = lo + s0 + q;
+                double start = (double)onset - 48.0 * p;    /* the attack 48 output frames into its grain */
+                if (start < nom + hop) {                    /* this grain hosts it */
+                    v->sharp_next = 1;
+                    v->onset = onset;
+                    return start;
+                }
+                fence_lim = (double)onset - 32.0 * p - rd;  /* a later grain hosts it: end before it */
+                break;
             }
             prev = prev * 0.5f + e * 0.5f;
         }
     }
+    /* the search range: around the nominal start, or ending at the fence when that comes first */
+    double centre = nom;
+    if (fence_lim < centre + D + 7) centre = fence_lim - D - 7;
+    if (v->onset > -1e17 && centre < v->onset + 32.0 * p - D - 7) {
+        /* squeezed between the last attack and the next: too close for a grain to fit, so the next attack's host
+         * comes early (as before) */
+        if (fence_lim < 1e299) {
+            double o = fence_lim + 32.0 * p + rd;
+            v->sharp_next = 1;
+            v->onset = o;
+            return o - 48.0 * p;
+        }
+    }
+    int base = ifloor(centre) - D - 8;
+    mono_window(v, base, 2 * D + 16 + span, g_scr);
+    int dmax = D + 7;
+    if (fence_lim < 1e299) { double m = fence_lim - (double)(base + D + 8); if (m < dmax) dmax = (int)floor(m); }
 
     /* reference: how grain k-1 continues */
     int nb = ifloor(nat);
     mono_window(v, nb, span, g_ref);
     float y[256], ey = 0;
     for (int j = 0; j < npts; j++) { y[j] = g_ref[offs[j]]; ey += y[j] * y[j]; }
-    if (ey < 1e-6f) return nom;          /* silence: nothing to align */
+    if (ey < 1e-6f) return fence_lim < nom ? fence_lim : nom;   /* silence: nothing to align */
     /* coarse to fine: every 16 frames scoring every other point, then every 4 within +-15, then every frame within
      * +-3 (about a third of the work of a step-8 search, same final precision) */
     /* after an attack: this grain mustn't start before it (it would play the attack a second time) */
@@ -288,13 +311,16 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
         if (need > D + 7) return v->onset + 32.0 * p;      /* the whole range is before the attack: just after it */
         if (need > dmin) dmin = (int)ceil(need);
     }
+    if (dmax < dmin) dmax = dmin;
     int bestd = dmin > 0 ? dmin : 0;
+    if (bestd > dmax) bestd = dmax;
     static const int STEP[3] = { 16, 4, 1 }, HALF[3] = { 0, 15, 3 }, PSTEP[3] = { 2, 1, 1 };
     for (int pass = 0; pass < 3; pass++) {
-        int centre = bestd;
-        int lo = pass ? centre - HALF[pass] : (-D > dmin ? -D : dmin), hi = pass ? centre + HALF[pass] : D;
+        int cbest = bestd;
+        int lo = pass ? cbest - HALF[pass] : (-D > dmin ? -D : dmin), hi = pass ? cbest + HALF[pass] : D;
         if (lo < dmin) lo = dmin;
-        if (hi > D + 7) hi = D + 7;
+        if (hi > dmax) hi = dmax;
+        if (lo > hi) lo = hi;
         float bestc = -1e30f;
         for (int d = lo; d <= hi; d += STEP[pass]) {
             const float *x = g_scr + (d + D + 8);
@@ -309,11 +335,15 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
     float sc[3];
     for (int q = -1; q <= 1; q++) {
         int d = bestd + q;
-        if (d < dmin || d > D + 7) return (double)(base + D + 8) + bestd + (nat - nb);
+        if (d < dmin || d > dmax) return (double)(base + D + 8) + bestd + (nat - nb);
         const float *x = g_scr + (d + D + 8);
         float c = 0, ex = 0;
         for (int j = 0; j < npts; j++) { float xv = x[offs[j]]; c += xv * y[j]; ex += xv * xv; }
         sc[q + 1] = ex > 1e-9f ? c / sqrtf(ex) : -1e30f;
+    }
+    {   /* the grains' likeness at the join (sets how much the overlap is lifted, voice_render) */
+        float r = sc[1] / sqrtf(ey);
+        v->rho_next = r < 0 ? 0 : r > 1 ? 1 : r;
     }
     float den = sc[0] - 2 * sc[1] + sc[2], frac = 0;
     if (den < -1e-12f) { frac = 0.5f * (sc[0] - sc[2]) / den; if (frac > 0.5f) frac = 0.5f; if (frac < -0.5f) frac = -0.5f; }
@@ -574,6 +604,7 @@ static void voice_render(Voice *v, float *out, int from, int to)
                 else cursor_set(v, 0, v->gp[0] + (v->goff + v->H) * gstep);
                 cursor_set(v, 1, v->gp[1] + v->goff * gstep);
                 v->sharp = cont ? v->sharp_next : 0;
+                v->rho = cont ? v->rho_next : 1.0f;
                 v->cur_ok = 1;
             }
             /* output frame = grain k at offset goff + grain k-1 at offset goff + H (50 % overlap, Hann: sums to 1);
@@ -581,7 +612,17 @@ static void voice_render(Voice *v, float *out, int from, int to)
             int i1 = v->goff, i0 = i1 + v->H;
             float w1, w0, sl, sr;
             if (v->sharp) { w1 = i1 < XF ? (float)i1 * (1.0f / XF) : 1.0f; w0 = 1.0f - w1; }
-            else { w1 = v->win ? v->win[i1] : 0.5f; w0 = v->win ? v->win[i0] : 0.5f; }
+            else {
+                w1 = v->win ? v->win[i1] : 0.5f; w0 = v->win ? v->win[i0] : 0.5f;
+                /* grains that don't fully line up partly cancel in the overlap: the level dips once a grain, the
+                 * hollow, phasey sound (slowed down or pitched alike). Lift the mix by what's lost for grains this
+                 * alike: power w1^2 + w0^2 + 2 rho w1 w0 back to 1 (rho 1: nothing to do) */
+                if (v->rho < 0.98f) {
+                    float pw = w1 * w1 + w0 * w0 + 2.0f * v->rho * w1 * w0;
+                    float g = 1.0f / sqrtf(pw > 0.25f ? pw : 0.25f);
+                    w1 *= g; w0 *= g;
+                }
+            }
             if (aa) cursor_read_aa(v, 1, aa, &sl, &sr); else cursor_read(v, 1, &sl, &sr);
             l = w1 * sl; r = w1 * sr;
             if (w0 > 0) {
@@ -964,7 +1005,8 @@ int audio_start(void)
     mixer_init();
     g_audio_run = 1; g_audio_play = 0;
     clock_publish(2 * BLOCK, time_us());
-    g_audio_thid = thread_start("vp_audio", audio_thread, NULL, 64, 128 * 1024, 0x20000);   /* high priority, core 1 */
+    /* high priority; on the fourth core when CapUnlocker makes it available (alone there), else core 1 */
+    g_audio_thid = thread_start("vp_audio", audio_thread, NULL, 64, 128 * 1024, core3_available() ? 0x80000 : 0x20000);
     return g_audio_thid >= 0 ? 0 : -1;
 }
 
