@@ -1,6 +1,8 @@
 /* framesel.c - see framesel.h. Two kinds of events would fill the memory with frames nobody sees properly:
  *  - sped-up ones: VEGAS shows one source frame per project frame, so at 4x and 25 fps only one in about four or five
  *    counts. The ones kept sit on a fixed grid of the source, so events that reuse a passage share them;
+ *  - long ones on a track at level 0, which don't show at all: one small frame a second, so that raising the slider
+ *    still gives a picture;
  *  - strongly blurred ones: the blur starts by shrinking the picture anyway. */
 #include <math.h>
 #include <string.h>
@@ -31,6 +33,12 @@ static double event_size(const VegProject *p, const VegEvent *e, int w, int h)
     return s < 0.7 ? s : 1;   /* not worth a second size otherwise */
 }
 
+/* a long event nobody sees */
+int event_hidden(const VegProject *p, const VegEvent *e)
+{
+    return p->tracks[e->track].level < 0.002f && e->length * e->rate > 2;
+}
+
 /* v = NEED_FULL also overrides NEED_LOW */
 static void mark(const float *pts, int n, double from, double to, double cell, uint8_t v, uint8_t *need)
 {
@@ -58,12 +66,14 @@ void frames_select(const VegProject *p, int media, const float *pts, int n, doub
     for (int i = 0; i < p->nevents; i++) {
         const VegEvent *e = &p->events[i];
         if (e->kind != VEG_KIND_VIDEO || e->media != media || e->mute) continue;
-        double size = blur_ok ? event_size(p, e, w, h) : 1;
+        int hidden = event_hidden(p, e);
+        double size = hidden ? 0.25 : blur_ok ? event_size(p, e, w, h) : 1;
         if ((size < 1) != (pass == 0)) continue;
         double a = e->offset * e->rate, len = e->length * e->rate + 1e-4;
         double cell = p->fps > 1 ? e->rate / p->fps : 0;   /* source time per project frame */
         if (cell < 1.9 * step) cell = 0;
         if (cell > 8 * step) cell = 8 * step;
+        if (hidden) cell = fmin(1, 32 * step);   /* (the player looks up to 64 frames around) */
         uint8_t v = size < 1 ? NEED_LOW : NEED_FULL;
         if (size < 1) low = fmax(low, size);
         if (len <= 0) continue;

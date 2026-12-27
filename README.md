@@ -244,7 +244,8 @@ Sparta remixes reuse a few seconds of a source thousands of times (the sample pr
 so preparing decodes only the frames the timeline shows, with the hardware H.264 decoder, into a frame cache in
 GPU memory (CDRAM first, then mapped RAM; RGBA or RGB565, sized to fit the budget). Playback never seeks a decoder.
 Two kinds of frames are kept sparingly: for a sped-up event only the frames VEGAS would show (one per project frame), and
-frames that are only ever seen strongly blurred at the size the blur works at. When memory is still short, long sources
+frames that are only ever seen strongly blurred at the size the blur works at. A long video on a track at level 0 gets one
+small frame a second. When memory is still short, long sources
 shrink first and short ones keep their full size (`src/framesel.c`, `tests/framesel.c`; the log's "cache:" lines tell).
 
 - **main thread**: UI and sceGxm submission (vita2d context), vsync'd at 60 Hz.

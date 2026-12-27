@@ -291,7 +291,7 @@ static int video_worker(unsigned argc, void *argp)
                 for (int k = vc->nframes - 1; k >= 0; k--) { if (vc->slot[k] >= 0) last = vc->slot[k]; else if (vj->need[k] && last >= 0) vc->slot[k] = last; }
                 vc->ok = 1;
                 snprintf(m->vmsg, sizeof m->vmsg, "%s %dx%d -> %d frames cached at %dx%d", codec, vc->src_w, vc->src_h, vc->nimg, vc->cache_w, vc->cache_h);
-                if (vc->nimg > vc->nfull) { size_t l = strlen(m->vmsg); snprintf(m->vmsg + l, sizeof m->vmsg - l, " (%d of them smaller, for blurs)", vc->nimg - vc->nfull); }
+                if (vc->nimg > vc->nfull) { size_t l = strlen(m->vmsg); snprintf(m->vmsg + l, sizeof m->vmsg - l, " (%d of them smaller)", vc->nimg - vc->nfull); }
             } else {
                 snprintf(m->vmsg, sizeof m->vmsg, "video: %s", err);
                 LOG("%s: %s", vm->name, err);
@@ -489,7 +489,7 @@ int prepare_start(void)
         if (!swvideo_handles(t)) { max_w = MAX(max_w, t->width); max_h = MAX(max_h, t->height); nhw++; }
         if (t->max_ref_frames + 1 > max_refs) max_refs = t->max_ref_frames + 1;
         if (t->codec == 0x6D703476u) nm4v++;
-        LOG("%s: %dx%d, %u frames, %.2f s, %d needed + %d for blurred events at %.2f, refs %d", vm->name, t->width, t->height, t->n, vc->duration,
+        LOG("%s: %dx%d, %u frames, %.2f s, %d needed + %d small (blurred or hidden) at %.2f, refs %d", vm->name, t->width, t->height, t->n, vc->duration,
             vj->sel.nfull, vj->sel.nlow, vj->sel.low, t->max_ref_frames);
         g_nvjobs++;
     }

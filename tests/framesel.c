@@ -23,7 +23,7 @@ int main(int c, char **a)
             FrameSel s; frames_select(&p, m, pts, n, n / fps, 960, 540, 1, need, &s);
             for (int k = 0; k < p.nevents; k++) {
                 VegEvent *v = &p.events[k];
-                if (v->kind != VEG_KIND_VIDEO || v->media != m) continue;
+                if (v->kind != VEG_KIND_VIDEO || v->media != m || event_hidden(&p, v)) continue;
                 double lag = fmax(1 / fps, v->rate / p.fps) + 1e-3;
                 for (double t = 0; t < v->length; t += 0.2 / fps) {
                     double src = fmod((v->offset + t) * v->rate, n / fps); if (src < 0) src += n / fps;
