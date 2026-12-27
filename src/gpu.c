@@ -152,24 +152,28 @@ static const char FRAG_LUT_SRC[] =
  * same sums, at about half the cost). Taps outside the picture
  * count as transparent (the quad is enlarged so the blur spills past the edges, like Vegas); the sum is
  * un-premultiplied so soft edges keep their colour. */
+/* Colours are averaged weighted by their opacity. uW1.y: the input's are already multiplied by it (0: this does it),
+ * uW1.z: leave the result's so (0: divide it out again). Between the passes of one blur they stay multiplied: dividing
+ * after each pass but averaging as if it hadn't been done brightened the edges with every pass */
 static const char FRAG_BLUR_SRC[] =
     "float inside(float2 t) { float2 s = step(float2(0.0f, 0.0f), t) * step(t, float2(1.0f, 1.0f)); return s.x * s.y; }\n"
+    "float4 tap(float4 c, float2 t, float w, float pre) { c.rgb *= lerp(c.a, 1.0f, pre); return c * (w * inside(t)); }\n"
     "float4 main(float2 vTexcoord : TEXCOORD0, uniform sampler2D tex,\n"
     "            uniform float4 uMatR, uniform float4 uMatG, uniform float4 uMatB, uniform float4 uTint,\n"
     "            uniform float4 uDir, uniform float4 uRad, uniform float4 uW0, uniform float4 uW1, uniform float4 uOff) : COLOR\n"
     "{\n"
     "    float2 d = (uDir.xy + (vTexcoord - uDir.zw) * uRad.x) * 0.125f;\n"
-    "    float4 c = tex2D(tex, vTexcoord) * (uW0.x * inside(vTexcoord));\n"
+    "    float4 c = tap(tex2D(tex, vTexcoord), vTexcoord, uW0.x, uW1.y);\n"
     "    float2 t;\n"
-    "    t = vTexcoord - uOff.x * d; c += tex2D(tex, t) * (uW0.y * inside(t));\n"
-    "    t = vTexcoord + uOff.x * d; c += tex2D(tex, t) * (uW0.y * inside(t));\n"
-    "    t = vTexcoord - uOff.y * d; c += tex2D(tex, t) * (uW0.z * inside(t));\n"
-    "    t = vTexcoord + uOff.y * d; c += tex2D(tex, t) * (uW0.z * inside(t));\n"
-    "    t = vTexcoord - uOff.z * d; c += tex2D(tex, t) * (uW0.w * inside(t));\n"
-    "    t = vTexcoord + uOff.z * d; c += tex2D(tex, t) * (uW0.w * inside(t));\n"
-    "    t = vTexcoord - uOff.w * d; c += tex2D(tex, t) * (uW1.x * inside(t));\n"
-    "    t = vTexcoord + uOff.w * d; c += tex2D(tex, t) * (uW1.x * inside(t));\n"
-    "    float4 p = float4(c.rgb / max(c.a, 0.0001f), 1.0f);\n"
+    "    t = vTexcoord - uOff.x * d; c += tap(tex2D(tex, t), t, uW0.y, uW1.y);\n"
+    "    t = vTexcoord + uOff.x * d; c += tap(tex2D(tex, t), t, uW0.y, uW1.y);\n"
+    "    t = vTexcoord - uOff.y * d; c += tap(tex2D(tex, t), t, uW0.z, uW1.y);\n"
+    "    t = vTexcoord + uOff.y * d; c += tap(tex2D(tex, t), t, uW0.z, uW1.y);\n"
+    "    t = vTexcoord - uOff.z * d; c += tap(tex2D(tex, t), t, uW0.w, uW1.y);\n"
+    "    t = vTexcoord + uOff.z * d; c += tap(tex2D(tex, t), t, uW0.w, uW1.y);\n"
+    "    t = vTexcoord - uOff.w * d; c += tap(tex2D(tex, t), t, uW1.x, uW1.y);\n"
+    "    t = vTexcoord + uOff.w * d; c += tap(tex2D(tex, t), t, uW1.x, uW1.y);\n"
+    "    float4 p = float4(c.rgb / lerp(max(c.a, 0.0001f), 1.0f, uW1.z), 1.0f);\n"
     "    float3 o = float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p));\n"
     "    return float4(saturate(o), c.a) * uTint;\n"
     "}\n";
@@ -194,18 +198,19 @@ static const char VERTEX_BLURD_SRC[] =
 
 static const char FRAG_BLURD_SRC[] =
     "float inside(float2 t) { float2 s = step(float2(0.0f, 0.0f), t) * step(t, float2(1.0f, 1.0f)); return s.x * s.y; }\n"
+    "float4 tap(float4 c, float2 t, float w, float pre) { c.rgb *= lerp(c.a, 1.0f, pre); return c * (w * inside(t)); }\n"
     "float4 main(float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2, float2 t3 : TEXCOORD3,\n"
     "            float2 t4 : TEXCOORD4, float2 t5 : TEXCOORD5, float2 t6 : TEXCOORD6, float2 t7 : TEXCOORD7,\n"
     "            float2 t8 : TEXCOORD8, uniform sampler2D tex,\n"
     "            uniform float4 uMatR, uniform float4 uMatG, uniform float4 uMatB, uniform float4 uTint,\n"
     "            uniform float4 uW0, uniform float4 uW1) : COLOR\n"
     "{\n"
-    "    float4 c = tex2D(tex, t0) * (uW0.x * inside(t0));\n"
-    "    c += tex2D(tex, t1) * (uW0.y * inside(t1)) + tex2D(tex, t2) * (uW0.y * inside(t2));\n"
-    "    c += tex2D(tex, t3) * (uW0.z * inside(t3)) + tex2D(tex, t4) * (uW0.z * inside(t4));\n"
-    "    c += tex2D(tex, t5) * (uW0.w * inside(t5)) + tex2D(tex, t6) * (uW0.w * inside(t6));\n"
-    "    c += tex2D(tex, t7) * (uW1.x * inside(t7)) + tex2D(tex, t8) * (uW1.x * inside(t8));\n"
-    "    float4 p = float4(c.rgb / max(c.a, 0.0001f), 1.0f);\n"
+    "    float4 c = tap(tex2D(tex, t0), t0, uW0.x, uW1.y);\n"
+    "    c += tap(tex2D(tex, t1), t1, uW0.y, uW1.y) + tap(tex2D(tex, t2), t2, uW0.y, uW1.y);\n"
+    "    c += tap(tex2D(tex, t3), t3, uW0.z, uW1.y) + tap(tex2D(tex, t4), t4, uW0.z, uW1.y);\n"
+    "    c += tap(tex2D(tex, t5), t5, uW0.w, uW1.y) + tap(tex2D(tex, t6), t6, uW0.w, uW1.y);\n"
+    "    c += tap(tex2D(tex, t7), t7, uW1.x, uW1.y) + tap(tex2D(tex, t8), t8, uW1.x, uW1.y);\n"
+    "    float4 p = float4(c.rgb / lerp(max(c.a, 0.0001f), 1.0f, uW1.z), 1.0f);\n"
     "    float3 o = float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p));\n"
     "    return float4(saturate(o), c.a) * uTint;\n"
     "}\n";
@@ -442,7 +447,7 @@ static const char FRAG_TV_SRC[] =
     "    }\n"
     NL_TAIL;
 
-#define SHADER_VERSION 8   /* bump when a shader's source changes (new shaders just get compiled once) */
+#define SHADER_VERSION 9   /* bump when a shader's source changes (new shaders just get compiled once) */
 
 typedef struct {
     const char *name, *src;
@@ -865,6 +870,7 @@ static void draw_layer_v(const GpuLayer *L, vita2d_texture_vertex *v, int nv)
             bw[1 + j] = t;
             boff[j] = t > 0 ? ((2 * j + 1) * a + (2 * j + 2) * b) / t : (float)(2 * j + 1);
         }
+        bw[5] = L->w[17]; bw[6] = L->w[18];
         blurd = L->rad[0] == 0 && g_blurd.ok && g_bv_prog && make_fp(&g_blurd, bl);
     }
     const FProg *f = blurd ? &g_blurd : &g_fp[pass];

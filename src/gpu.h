@@ -59,7 +59,7 @@ typedef struct {
     float lutp[4];      /* PASS_LUT: amount, texel scale, texel offset */
     float dir[4];       /* PASS_BLUR: step (texcoords, at the outermost tap) and radial centre */
     float rad[4];       /* PASS_BLUR: x = radial strength */
-    float w[20];        /* PASS_BLUR: 17 tap weights (sum 1) */
+    float w[20];        /* PASS_BLUR: 17 tap weights (sum 1); [17] 1 = the input's colours are already multiplied by alpha, [18] 1 = leave the result's so */
     float soft[4];      /* PASS_SHADOW: 1 / (2 * edge), edge (texcoords, x and y); the quad is enlarged by edge */
     int st0, nst;       /* effect stages drawn into render targets before this layer (Scene.stage[st0 ..]) */
     int rt_w, rt_h;     /* their size (the picture's) */

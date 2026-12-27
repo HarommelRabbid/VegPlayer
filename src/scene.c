@@ -460,12 +460,13 @@ static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *
         G->blend = BLEND_COPY; G->fx = 1; G->pass = PASS_BLUR;
         G->tex = from_src && !L->nst ? &img->tex : NULL;
         if (k < nl) {   /* a halving: the centre tap only (the bilinear fetch averages 2x2) */
-            G->w[8] = 1;
+            G->w[8] = 1; G->w[17] = k > 0; G->w[18] = 1;
             G->rt_w = lw[k]; G->rt_h = lh[k];
             continue;
         }
         G->rt_w = bw_; G->rt_h = bh_;
         memcpy(G->w, L->w, sizeof G->w);
+        G->w[17] = k > 0; G->w[18] = k < total - 1;   /* multiplied by alpha from the first stage to the last */
         /* direction in this stage's input texcoords: the source's own, or the spill region's */
         float kx = from_src ? 1 : 1 / RW, ky = from_src ? 1 : 1 / RH;
         int b = k - nl;
