@@ -95,6 +95,15 @@ fails, the log has the SCE error code. Verified on a Vita: ATRAC3plus output is 
 
 Solid-colour generators are drawn; noise generators are skipped.
 
+**Muted tracks** in the project start switched off (the Tracks screen says so and can switch them on). The mute bit was
+identified from a single project, so tell us if a track is silent that shouldn't be; solo isn't read.
+
+**AAC timing.** The decoder only turns packets into sound; the `.mp4`'s edit list and timestamps are read by the player.
+Each packet's sound goes at its own timestamp (option "AAC sound placed by the file's timestamps", on by default), so gaps
+and damaged packets don't shift what follows.
+
+**Blurred layers** read the full-size frame instead of the small copy (option "Blurred layers read").
+
 **Text.** Both of VEGAS's text generators are drawn: **Titles & Text** (VEGAS 11+) and **(Legacy) Text** (all versions):
 font, size, bold / italic / underline, alignment, colour and opacity, position, scale, letter and line spacing, outline and
 shadow. A `.veg` only holds the *names* of its fonts, so put the font files (`.ttf`, `.otf`, `.ttc`) in

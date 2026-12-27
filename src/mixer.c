@@ -825,7 +825,7 @@ static void restart_at(double t0)
         int i = tr->first_event, end = tr->first_event + tr->nevents;
         for (; i < end && p->events[i].start < t0; i++) {
             VegEvent *e = &p->events[i];
-            if (e->kind == VEG_KIND_AUDIO && g_s.track_on[t] && e->start + e->length > t0) voice_new(i, t0);
+            if (e->kind == VEG_KIND_AUDIO && !e->mute && g_s.track_on[t] && e->start + e->length > t0) voice_new(i, t0);
         }
         g_next[t] = i;
     }
@@ -861,7 +861,7 @@ static void mix_block(float *out, int frames, int64_t start)
         int end = tr->first_event + tr->nevents;
         while (g_next[t] < end && p->events[g_next[t]].start < t1) {
             VegEvent *e = &p->events[g_next[t]];
-            if (e->kind == VEG_KIND_AUDIO && g_s.track_on[t] && e->start + e->length > t0) voice_new(g_next[t], e->start > t0 ? e->start : t0);
+            if (e->kind == VEG_KIND_AUDIO && !e->mute && g_s.track_on[t] && e->start + e->length > t0) voice_new(g_next[t], e->start > t0 ? e->start : t0);
             g_next[t]++;
         }
     }

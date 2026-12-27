@@ -11,3 +11,4 @@ tests/pipetest
 tests/texttest
 tests/avitest
 tests/stretchq
+tests/aacpostest

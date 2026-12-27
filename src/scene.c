@@ -348,6 +348,15 @@ static void blur_params(const VegVfx *v, GpuLayer *L, float frame_w, float frame
     }
 }
 
+/* a blur anywhere in the layer's effects. The blur itself first shrinks the picture step by step, averaging: starting
+ * from the already shrunk small copy instead would lose detail for nothing */
+static int chain_blurs(const Chain *c)
+{
+    if (c->pass == PASS_BLUR) return 1;
+    for (int k = 0; k < c->npre; k++) if (c->pre[k].pass == PASS_BLUR) return 1;
+    return 0;
+}
+
 /* ---- smooth blurs. A single pass of 17 taps over a long blur leaves 17 visible copies of the picture (the "blocky"
  * look), and Gaussian Blur was done along one axis only. Here a Linear or Gaussian Blur becomes stages of its own:
  *   1. the picture, with room around it for the blur to spill into, halved in size step by step (each step averages
@@ -988,7 +997,7 @@ static void build(Scene *sc, int buf, double T)
         int i = veg_track_seek(p, tr, T), end = tr->first_event + tr->nevents;
         for (; i < end && p->events[i].start <= T && sc->n < MAX_LAYERS; i++) {
             VegEvent *e = &p->events[i];
-            if (e->kind != VEG_KIND_VIDEO || e->start + e->length <= T || e->media < 0) continue;
+            if (e->kind != VEG_KIND_VIDEO || e->mute || e->start + e->length <= T || e->media < 0) continue;
             VegMedia *vm = &p->media[e->media];
             MediaRt *m = &g_s.m[e->media];
             double tau = T - e->start;
@@ -1012,13 +1021,6 @@ static void build(Scene *sc, int buf, double T)
             float win_x[4], win_y[4];
             int has_win = place(p, e, tr, tau, pw, ph, NULL, L->x, L->y, win_x, win_y, L->q);
             L->tex_prev = 0;
-            if (vm->type == VEG_MEDIA_FILE && m->vc.imgq && g_cfg.small_copies) {
-                /* drawn at <= 40 % of the cached size: sample the quarter-size copy (texture-cache friendly, no shimmer) */
-                float sw = hypotf(L->x[1] - L->x[0], L->y[1] - L->y[0]), sh = hypotf(L->x[2] - L->x[0], L->y[2] - L->y[0]);
-                int slot = (int)(img - m->vc.img);
-                if (slot >= 0 && slot < m->vc.nimg && m->vc.imgq[slot].data &&
-                    sw <= 0.4f * img->w && sh <= 0.4f * img->h) img = &m->vc.imgq[slot];
-            }
             L->u[0] = 0; L->u[1] = 1; L->u[2] = 0; L->u[3] = 1;
             L->v[0] = 0; L->v[1] = 0; L->v[2] = 1; L->v[3] = 1;
             static const float L0U[4] = { 0, 1, 0, 1 }, L0V[4] = { 0, 0, 1, 1 };
@@ -1026,6 +1028,13 @@ static void build(Scene *sc, int buf, double T)
             memcpy(placed_x, L->x, sizeof placed_x); memcpy(placed_y, L->y, sizeof placed_y);
             Chain ch;
             chain_build(e, tr, tau, T, &ch);
+            if (vm->type == VEG_MEDIA_FILE && m->vc.imgq && g_cfg.small_copies && !(g_cfg.blur_full && chain_blurs(&ch))) {
+                /* drawn at <= 40 % of the cached size: sample the quarter-size copy (texture-cache friendly, no shimmer) */
+                float sw = hypotf(L->x[1] - L->x[0], L->y[1] - L->y[0]), sh = hypotf(L->x[2] - L->x[0], L->y[2] - L->y[0]);
+                int slot = (int)(img - m->vc.img);
+                if (slot >= 0 && slot < m->vc.nimg && m->vc.imgq[slot].data &&
+                    sw <= 0.4f * img->w && sh <= 0.4f * img->h) img = &m->vc.imgq[slot];
+            }
             memcpy(L->m, ch.m, sizeof L->m);
             memcpy(L->m2, ch.m2, sizeof L->m2);
             L->pass = ch.pass;

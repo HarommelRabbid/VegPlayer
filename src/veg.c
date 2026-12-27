@@ -1312,6 +1312,8 @@ static int new_event(St *s, const uint8_t *b, size_t bl)
     e->track = s->track;
     e->media = -1;
     e->kind = bl > 71 ? (b[71] == 0x20 ? VEG_KIND_AUDIO : b[71] == 0x30 ? VEG_KIND_VIDEO : VEG_KIND_OTHER) : VEG_KIND_OTHER;
+    /* flags @4: 0x10 selected, 0x100 always set, 0x200 Normalize (its gain follows the level); bit 1 as on tracks */
+    e->mute = (rd32(b + 4) & 2) != 0;
     e->start = (double)rd64(b + 16) / VEG_TICKS;
     e->length = (double)rd64(b + 24) / VEG_TICKS;
     e->rate = rdd(b + 40);
@@ -1458,6 +1460,7 @@ static int walk_track(St *s, size_t off, size_t end, int in_event)
             if (new_event(s, b, bl) < 0) return -1;
         } else if (!strcmp(c.g, G_TRACK_HDR) && bl >= 16 && !in_event) {
             uint32_t ty = rd32(b + 0x0c);
+            t->mute = (rd32(b + 4) & 2) != 0;   /* other bits seen: 0x10 selected, 0x80000 keyframes shown, 0x20000 beside this one */
             t->kind = ty == 3 ? VEG_KIND_VIDEO : ty == 2 ? VEG_KIND_AUDIO : VEG_KIND_OTHER;
         } else if (gpre(&c, G_COMP) && bl >= 0x84 && !in_event) {
             t->has_comp = 1; t->comp_a = rd32(b + 0x60); t->comp_b = (int32_t)rd32(b + 0x64);

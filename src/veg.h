@@ -116,6 +116,7 @@ typedef struct {
     double start, length;   /* timeline seconds */
     double rate;            /* playback rate (1 = normal) */
     double offset;          /* take in-point as stored (source position = (offset + t) * rate) */
+    int mute;               /* muted in the project (event flags @0x04, bit 1: taken from the track's, not seen in a file yet) */
     int has_take;
     uint32_t media_id;
     int media;              /* index into VegProject.media, -1 if none */
@@ -166,6 +167,7 @@ typedef struct {
     double pm_base;        /* the same, for Parent Motion (1: its sizes are scale factors) */
     int parent;            /* video track: index of its compositing parent, -1 if none */
     int has_comp; uint32_t comp_a; int32_t comp_b;  /* compositing chunk words @0x60 / @0x64 */
+    int mute;              /* muted in the project (track header flags @0x04, bit 1) */
     uint32_t comp_flags;   /* compositing chunk @0x0c: 0x40 compositing parent, 0x20 compositing child */
     int comp_mode;         /* VEG_COMP_* (Source Alpha when absent) */
     float level;           /* video track: opacity (Level); audio track: volume, linear gain (1 = 0 dB); the UI can change it */

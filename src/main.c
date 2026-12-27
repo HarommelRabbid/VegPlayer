@@ -717,8 +717,9 @@ static void tracks_draw_list(int x0, int y0, int w, int rows, int interactive)
         int on = g_s.track_on[t], video = tr->kind == VEG_KIND_VIDEO;
         vita2d_draw_rectangle(x0 + 10, y + 6, 14, 14, on ? COL_OK : RGBA8(70, 70, 80, 255));
         if (w > 600)
-            textf(x0 + 36, y + 19, on ? COL_TEXT : COL_DIM, 0.85f, "Track %2d   %s   %d events%s", t + 1,
-                  video ? "VIDEO" : tr->kind == VEG_KIND_AUDIO ? "AUDIO" : "other", tr->nevents, tr->has_motion ? "   (track motion)" : "");
+            textf(x0 + 36, y + 19, on ? COL_TEXT : COL_DIM, 0.85f, "Track %2d   %s   %d events%s%s", t + 1,
+                  video ? "VIDEO" : tr->kind == VEG_KIND_AUDIO ? "AUDIO" : "other", tr->nevents, tr->has_motion ? "   (track motion)" : "",
+                  tr->mute ? "   (muted in the project)" : "");
         else
             textf(x0 + 36, y + 19, on ? COL_TEXT : COL_DIM, 0.8f, "%2d %s %d ev", t + 1, video ? "VIDEO" : tr->kind == VEG_KIND_AUDIO ? "AUDIO" : "other",
                   tr->nevents);
@@ -787,7 +788,7 @@ static const int CACHE_OPTS[] = { 0, 64, 96, 128, 176, 224 };
 static void options_frame(void)
 {
     header("Options", "{LEFT}{RIGHT} change   {O} back");
-    char rows[10][160];
+    char rows[12][160];
     static const char *STR[] = { "as in the project", "None (resample)", "Classic", "elastique (WSOLA approx.)" };
     static const char *PSM[] = { "as in the project", "resample (speed + pitch)", "Classic (preserve duration)" };
     snprintf(rows[0], 160, "Audio stretch/pitch method:  %s", STR[g_cfg.force_stretch + 1]);
@@ -801,14 +802,16 @@ static void options_frame(void)
     snprintf(rows[7], 160, "Small-layer frame copies (more memory):  %s", g_cfg.small_copies ? "on" : "off");
     snprintf(rows[8], 160, "Track Motion shadow and glow:  %s", g_cfg.tm_fx ? "drawn" : "off");
     snprintf(rows[9], 160, "Reverb (audio track FX):  %s", g_cfg.reverb ? "on" : "off");
-    for (int i = 0; i < 10; i++) {
+    snprintf(rows[10], 160, "AAC sound placed by the file's timestamps:  %s", g_cfg.aac_times ? "on" : "off (packets one after another)");
+    snprintf(rows[11], 160, "Blurred layers read:  %s", g_cfg.blur_full ? "the full-size frame" : "the small copy when shown small (faster)");
+    for (int i = 0; i < 12; i++) {
         int y = 54 + i * 26;
         if (i == g_osel) vita2d_draw_rectangle(10, y, SCREEN_W - 20, 24, COL_SEL);
         text(24, y + 18, COL_TEXT, 0.85f, rows[i]);
     }
-    text(24, 350, COL_DIM, 0.8f, "The Vegas methods are reverse-engineered: if a project sounds wrong, try forcing them here.");
-    text(24, 374, COL_DIM, 0.8f, "Audio changes apply immediately; the cache budget and frame copies at the next prepare.");
-    list_nav(&g_osel, 10, 10);
+    text(24, 392, COL_DIM, 0.8f, "The Vegas methods are reverse-engineered: if a project sounds wrong, try forcing them here.");
+    text(24, 416, COL_DIM, 0.8f, "Audio changes apply immediately; the cache budget, frame copies and AAC placement at the next prepare.");
+    list_nav(&g_osel, 12, 12);
     int d = (g_repeat & SCE_CTRL_RIGHT) ? 1 : (g_repeat & SCE_CTRL_LEFT) ? -1 : (g_pressed & SCE_CTRL_CROSS) ? 1 : 0;
     if (d) {
         switch (g_osel) {
@@ -829,6 +832,8 @@ static void options_frame(void)
         case 7: g_cfg.small_copies ^= 1; g_s.prepared = 0; break;
         case 8: g_cfg.tm_fx ^= 1; break;
         case 9: g_cfg.reverb ^= 1; mixer_reset(); break;
+        case 10: g_cfg.aac_times ^= 1; g_s.prepared = 0; break;
+        case 11: g_cfg.blur_full ^= 1; break;
         }
         config_save();
         if (g_osel <= 2) mixer_reset();

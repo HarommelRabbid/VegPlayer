@@ -30,3 +30,6 @@ avitest: avitest.c ../src/avi.c ../src/mp4.c ../src/swvideo.c ../src/scale.c
 
 texttest: texttest.c ../src/text.c ../src/veg.c
 	$(CC) $(CFLAGS) $$(pkg-config --cflags freetype2) $^ -lfreetype -lm -o $@
+
+aacpostest: aacpostest.c ../src/aacpos.h
+	$(CC) $(CFLAGS) aacpostest.c -o $@

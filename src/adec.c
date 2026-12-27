@@ -8,6 +8,7 @@
  *   AT3 / AT3plus  hardware (SceAudiocodec; header and stub from DolceSDK in third_party/sce): .at3 (RIFF), .oma/.aa3
  * Everything is kept as 16-bit stereo at the source rate; only the time ranges the project uses are stored. */
 #include "common.h"
+#include "aacpos.h"
 #include "media.h"
 #include "mp4.h"
 
@@ -933,6 +934,13 @@ static int dec_aac(AudioSrc *a, Sink *s, volatile float *prog, volatile int *can
         double scale = (double)a->rate / (double)(t->timescale ? t->timescale : 1);
         s->pos = (int64_t)floor((double)t->s[0].dts * scale + 0.5);
         int ok = 0, bad = 0;
+        AacPos ap;
+        aacpos_init(&ap, g_cfg.aac_times, scale);
+        int64_t usual = 0;   /* samples per packet: the shortest step among the first ones (a gap makes one longer) */
+        for (uint32_t i = 0; i < 16 && i + 1 < t->n; i++) {
+            int64_t d = (int64_t)((double)(t->s[i + 1].dts - t->s[i].dts) * scale + 0.5);
+            if (d > 0 && (!usual || d < usual)) usual = d;
+        }
         for (uint32_t i = 0; i < t->n && !sink_done(s) && !*cancel; i++) {
             uint32_t sz = t->s[i].size;
             if (sz > 8192 - 8 || mp4_read_sample(&a->mp4, t, i, raw) < 0) { bad++; continue; }
@@ -942,21 +950,25 @@ static int dec_aac(AudioSrc *a, Sink *s, volatile float *prog, volatile int *can
             ctrl.pEs = es;
             ctrl.inputEsSize = len;
             ctrl.pPcm = pcm;
+            aacpos_feed(&ap, (int64_t)floor((double)t->s[i].dts * scale + 0.5));
             r = sceAudiodecDecode(&ctrl);
             int frames;
             int64_t nominal = i + 1 < t->n ? (int64_t)((double)(t->s[i + 1].dts - t->s[i].dts) * scale + 0.5) : 1024 * (t->sbr ? 2 : 1);
             if (r < 0) {
                 if (!ok && ++bad > 4) break;   /* this mode doesn't work: try the other */
-                frames = (int)nominal;
+                frames = (int)(ap.on && usual ? usual : nominal);   /* with timestamps, a gap after it fills itself */
                 if (frames > 4096) frames = 4096;
                 memset(pcm, 0, (size_t)frames * (size_t)tch * 2);
             } else {
                 ok++;
                 frames = (int)(ctrl.outputPcmSize / (2u * (unsigned)tch));
             }
+            s->pos = aacpos_place(&ap, s->pos, frames, usual);
             sink_put(s, pcm, frames, tch);
             if (prog) *prog = (float)s->pos / (float)(s->end ? s->end : 1);
         }
+        LOG("adec: AAC placement: %s, %d moves (largest %lld samples), %d packets failed", !g_cfg.aac_times ? "one after another (option)" :
+            ap.on ? "by timestamps" : "one after another (packet length differs from the file's)", ap.moves, (long long)ap.largest, bad);
         sceAudiodecDeleteDecoder(&ctrl);
         if (ok) result = 0;
         else LOG("adec: AAC (adts=%d) produced nothing", adts);

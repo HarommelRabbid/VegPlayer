@@ -60,6 +60,8 @@ typedef struct {
     int tm_fx;                /* draw Track Motion 2D Shadow / 2D Glow */
     int reverb;               /* play the audio tracks' Reverb */
     char last_dir[512];
+    int aac_times;            /* place decoded AAC by the file's timestamps (0: one packet right after the other) */
+    int blur_full;            /* layers with a blur read the full-size frame, not the small copy */
 } Config;
 extern Config g_cfg;
 void config_load(void);

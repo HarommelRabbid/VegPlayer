@@ -85,7 +85,7 @@ void session_save_sources(void)
         if (m->vstate == MS_SKIP) fprintf(f, "v%u=*skip*\n", id); else if (m->vstate == MS_USER) fprintf(f, "v%u=%s\n", id, m->vfile);
         if (m->astate == MS_SKIP) fprintf(f, "a%u=*skip*\n", id); else if (m->astate == MS_USER) fprintf(f, "a%u=%s\n", id, m->afile);
     }
-    for (int t = 0; t < g_s.proj.ntracks; t++) if (!g_s.track_on[t]) fprintf(f, "t%d=0\n", t);
+    for (int t = 0; t < g_s.proj.ntracks; t++) if (!g_s.track_on[t] != !!g_s.proj.tracks[t].mute) fprintf(f, "t%d=%d\n", t, g_s.track_on[t] != 0);
     fclose(f);
 }
 
@@ -159,7 +159,7 @@ int session_open(const char *veg_path, char *err, size_t errlen)
     g_s.m = calloc((size_t)(g_s.proj.nmedia ? g_s.proj.nmedia : 1), sizeof(MediaRt));
     g_s.track_on = calloc((size_t)(g_s.proj.ntracks ? g_s.proj.ntracks : 1), sizeof(int));
     if (!g_s.m || !g_s.track_on) { snprintf(err, errlen, "out of memory"); session_close(); return -1; }
-    for (int t = 0; t < g_s.proj.ntracks; t++) { g_s.track_on[t] = 1; g_s.proj.tracks[t].level_veg = g_s.proj.tracks[t].level; }
+    for (int t = 0; t < g_s.proj.ntracks; t++) { g_s.track_on[t] = !g_s.proj.tracks[t].mute; g_s.proj.tracks[t].level_veg = g_s.proj.tracks[t].level; }
     g_s.master = 1.0f;
     load_sidecar();
     session_auto_find_sources();
