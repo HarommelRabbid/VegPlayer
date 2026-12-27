@@ -153,9 +153,10 @@ static int tm_keys(const uint8_t *b, size_t bl, VegTmKey **keys, int *nkeys);
 static double tm_base_of(const uint8_t *b);
 #define G_TRACKFX    "f79298f4"   /* audio track FX chain (Track Noise Gate/EQ/Compressor + inserted plug-ins) */
 
-typedef struct { char name[64]; double v[4]; int nv; int nk; float kt[8], kv[8]; int ki[8]; } OfxParam;
+typedef struct { char name[64]; double v[4]; int nv; int nk; float kt[8], kv[8]; int ki[8]; const uint8_t *raw; uint32_t rlen; } OfxParam;
 static int ofx_params(const uint8_t *b, size_t bl, char *id, size_t idsz, OfxParam *out, int maxp);
 static const OfxParam *ofx_find(const OfxParam *ps, int n, const char *name);
+static double ofx_get(const OfxParam *ps, int n, const char *name, double dflt);
 /* a2fc1a41-01f6-460e-ae5a-2be4af57b92e as stored */
 static const uint8_t OFX_WRAP[16] = { 0x41,0x1a,0xfc,0xa2,0xf6,0x01,0x0e,0x46,0xae,0x5a,0x2b,0xe4,0xaf,0x57,0xb9,0x2e };
 static const uint8_t SOLID_GEN[16] = { 0xfc,0x0d,0xdd,0xd9,0x4f,0x27,0xa7,0x45,0xb8,0x74,0x3d,0x2b,0xcf,0xa6,0x1f,0xe9 };
@@ -277,6 +278,206 @@ static void parse_project(St *s, const uint8_t *b, size_t bl)
     }
 }
 
+/* ------------------------------------------------------------------ text generators */
+
+void veg_text_free(VegText *t) { if (t) { free(t->cp); free(t->style); free(t->align); free(t); } }
+
+/* Windows-1252's own characters at 0x80..0x9f */
+static const uint16_t CP1252[32] = {
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178 };
+
+/* The RTF both generators store: fonts from the font table, then text with size, bold, italic, underline and alignment.
+ * n UTF-16 or 8-bit characters. Returns 0 if there is any text. */
+static int rtf_parse(const uint8_t *b, size_t n, int wide, VegText *t)
+{
+#define RC(i) ((i) < n ? (wide ? (uint32_t)(b[2 * (i)] | b[2 * (i) + 1] << 8) : (uint32_t)b[i]) : 0u)
+    typedef struct { int font, half, bold, ital, ul, align, dest, uc; } RSt;   /* dest: 0 text, 1 font table, 2 ignored */
+    enum { MAXF = 32, MAXD = 16 };
+    static const RSt first = { 0, 24, 0, 0, 0, 0, 0, 1 };
+    RSt sk[MAXD], c = first;
+    char (*fn)[96] = calloc(MAXF, 96);
+    int fnum[MAXF], nf = 0, d = 0, skip = 0, over = 0;
+    size_t fo = 0;
+    t->cp = malloc((n + 1) * 4); t->style = malloc(n + 1); t->align = malloc(n + 1);
+    if (!fn || !t->cp || !t->style || !t->align) { free(fn); return -1; }
+    for (size_t i = 0; i < n; ) {
+        uint32_t ch = RC(i);
+        if (!ch) break;
+        i++;
+        if (ch == '{') { if (d < MAXD) sk[d] = c; else over = 1; d++; continue; }
+        if (ch == '}') { if (--d < 0) break; if (d < MAXD) c = sk[d]; if (d == 0) break; continue; }
+        if (ch == '\r' || ch == '\n') continue;
+        uint32_t out = 0;
+        if (ch == '\\') {
+            uint32_t k = RC(i);
+            if (k == '\'') {
+                int v = 0;
+                for (int q = 1; q <= 2; q++) { uint32_t h = RC(i + (size_t)q); v = v * 16 + (h >= 'a' ? (int)h - 'a' + 10 : h >= 'A' ? (int)h - 'A' + 10 : (int)h - '0'); }
+                i += 3;
+                v &= 255;
+                if (skip > 0) { skip--; continue; }
+                out = v >= 0x80 && v < 0xA0 ? CP1252[v - 0x80] : (uint32_t)v;
+            } else if ((k | 32) >= 'a' && (k | 32) <= 'z') {
+                char w[24]; int wn = 0, has = 0, neg = 0; long v = 0;
+                while ((RC(i) | 32) >= 'a' && (RC(i) | 32) <= 'z') { if (wn < 23) w[wn++] = (char)RC(i); i++; }
+                w[wn] = 0;
+                if (RC(i) == '-') { neg = 1; i++; }
+                while (RC(i) >= '0' && RC(i) <= '9') { if (v < 1000000) v = v * 10 + (long)(RC(i) - '0'); has = 1; i++; }
+                if (RC(i) == ' ') i++;
+                if (neg) v = -v;
+                int on = !has || v != 0;
+                if (!strcmp(w, "fonttbl")) c.dest = 1;
+                else if (!strcmp(w, "colortbl") || !strcmp(w, "stylesheet") || !strcmp(w, "info") || !strcmp(w, "pict") || !strcmp(w, "generator")) c.dest = 2;
+                else if (!strcmp(w, "f")) { c.font = (int)v; if (c.dest == 1 && nf < MAXF) { fnum[nf++] = (int)v; fo = 0; } }
+                else if (!strcmp(w, "fs")) c.half = v > 0 && v < 4000 ? (int)v : 24;
+                else if (!strcmp(w, "b")) c.bold = on;
+                else if (!strcmp(w, "i")) c.ital = on;
+                else if (!strcmp(w, "ul")) c.ul = on;
+                else if (!strcmp(w, "ulnone")) c.ul = 0;
+                else if (!strcmp(w, "plain")) { c.bold = c.ital = c.ul = 0; c.half = 24; }
+                else if (!strcmp(w, "ql") || !strcmp(w, "pard") || !strcmp(w, "qj")) c.align = 0;
+                else if (!strcmp(w, "qc")) c.align = 1;
+                else if (!strcmp(w, "qr")) c.align = 2;
+                else if (!strcmp(w, "uc")) c.uc = v < 0 ? 0 : v > 8 ? 8 : (int)v;
+                else if (!strcmp(w, "par") || !strcmp(w, "line")) out = '\n';
+                else if (!strcmp(w, "tab")) out = ' ';
+                else if (!strcmp(w, "emdash")) out = 0x2014;
+                else if (!strcmp(w, "endash")) out = 0x2013;
+                else if (!strcmp(w, "bullet")) out = 0x2022;
+                else if (!strcmp(w, "lquote")) out = 0x2018;
+                else if (!strcmp(w, "rquote")) out = 0x2019;
+                else if (!strcmp(w, "ldblquote")) out = 0x201C;
+                else if (!strcmp(w, "rdblquote")) out = 0x201D;
+                else if (!strcmp(w, "u")) { out = (uint32_t)(v < 0 ? v + 65536 : v); skip = c.uc; }
+                if (!out) continue;
+            } else {
+                i++;
+                if (k == '*') { c.dest = 2; continue; }
+                if (k == '~') out = 0xA0;
+                else if (k == '\\' || k == '{' || k == '}') out = k;
+                else continue;
+            }
+        } else {
+            if (skip > 0) { skip--; continue; }
+            out = ch < 0x100 && ch >= 0x80 && ch < 0xA0 ? CP1252[ch - 0x80] : ch;
+        }
+        if (c.dest == 1) {
+            if (nf && out != ';' && fo + 5 < 96) { put_utf8(fn[nf - 1], 96, &fo, out); fn[nf - 1][fo] = 0; }
+            continue;
+        }
+        if (c.dest) continue;
+        if (out >= 0xDC00 && out < 0xE000 && t->n && t->cp[t->n - 1] >= 0xD800 && t->cp[t->n - 1] < 0xDC00) {
+            t->cp[t->n - 1] = 0x10000 + ((t->cp[t->n - 1] - 0xD800) << 10) + (out - 0xDC00);   /* \u sends surrogate pairs */
+            continue;
+        }
+        VegTextStyle st;
+        memset(&st, 0, sizeof st);
+        for (int k = 0; k < nf; k++) if (fnum[k] == c.font) snprintf(st.font, sizeof st.font, "%s", fn[k]);
+        st.pt = (float)c.half * 0.5f; st.bold = c.bold; st.italic = c.ital; st.underline = c.ul;
+        int si = 0;
+        while (si < t->nst && (strcmp(t->st[si].font, st.font) || t->st[si].pt != st.pt || t->st[si].bold != st.bold ||
+                               t->st[si].italic != st.italic || t->st[si].underline != st.underline)) si++;
+        if (si == t->nst) { if (t->nst < VEG_TEXT_STYLES) t->st[t->nst++] = st; else si = VEG_TEXT_STYLES - 1; }
+        t->cp[t->n] = out; t->style[t->n] = (uint8_t)si; t->align[t->n] = (uint8_t)c.align; t->n++;
+    }
+    (void)over;
+    free(fn);
+    while (t->n && t->cp[t->n - 1] == '\n') t->n--;   /* every paragraph, the last one too, ends with \par */
+    for (int i = 0; i < t->n; i++) if (t->cp[i] > ' ') return 0;
+    return -1;
+#undef RC
+}
+
+static float unit(double v) { return (float)(v < 0 ? 0 : v > 1 ? 1 : v); }
+static double sane(double v, double lo, double hi, double dflt) { return v >= lo && v <= hi ? v : dflt; }
+
+static void ofx_rgba(const OfxParam *ps, int np, const char *name, float *out)
+{
+    const OfxParam *c = ofx_find(ps, np, name);
+    if (c && c->nv >= 3) for (int k = 0; k < 4; k++) out[k] = k < c->nv ? unit(c->v[k]) : 1;
+}
+
+/* Titles & Text (VEGAS 11+): named OFX parameters. The size is checked on a VEGAS 11 render: a point is 4/3 of 1/270 of
+ * the frame's height, the lines centred on Location. The outline's and the shadow's units are guesses (no render yet). */
+static VegText *text_ofx(const uint8_t *b, size_t bl)
+{
+    const uint8_t *g = mem_find(b, bl, OFX_WRAP, 16);
+    if (!g || g - b < 4) return NULL;
+    size_t at = (size_t)(g - b) - 4;   /* the effect layout's offsets count from 4 bytes before the GUID */
+    OfxParam *ps = calloc(40, sizeof *ps);
+    VegText *t = calloc(1, sizeof *t);
+    char id[200];
+    int np = ps && t ? ofx_params(b + at, bl - at, id, sizeof id, ps, 40) : 0;
+    const OfxParam *tx = NULL;
+    for (int i = 0; i < np; i++) if (!strcmp(ps[i].name, "Text")) tx = &ps[i];
+    /* u32 length in bytes, then the RTF in UTF-16 */
+    if (!tx || tx->rlen < 8 || rtf_parse(tx->raw + 4, (rd32(tx->raw) < tx->rlen - 4 ? rd32(tx->raw) : tx->rlen - 4) / 2, 1, t) < 0) { free(ps); veg_text_free(t); return NULL; }
+    double scale = sane(ofx_get(ps, np, "Scale", 1), 0, 100, 1);
+    t->em = 4.0 / 3.0 / 270.0 * scale;
+    const OfxParam *loc = ofx_find(ps, np, "Location");
+    t->x = loc && loc->nv >= 2 ? sane(loc->v[0], -20, 20, 0.5) : 0.5;
+    t->y = loc && loc->nv >= 2 ? 1.0 - sane(loc->v[1], -20, 20, 0.5) : 0.5;   /* OFX y points up */
+    t->anchor = (int)sane(ofx_get(ps, np, "Alignment", 4), 0, 8, 4);
+    t->tracking = 1.0 + sane(ofx_get(ps, np, "Tracking", 0), -1, 20, 0);
+    t->leading = sane(ofx_get(ps, np, "LineSpacing", 1), 0, 20, 1);
+    for (int k = 0; k < 4; k++) t->rgba[k] = t->outline_rgba[k] = 1;
+    t->shadow_rgba[3] = 1;
+    ofx_rgba(ps, np, "TextColor", t->rgba);
+    ofx_rgba(ps, np, "Background", t->bg);
+    ofx_rgba(ps, np, "OutlineColor", t->outline_rgba);
+    ofx_rgba(ps, np, "ShadowColor", t->shadow_rgba);
+    t->outline_w = 0.5 * sane(ofx_get(ps, np, "OutlineWidth", 0), 0, 100, 0) / 270.0 * scale;   /* a pen centred on the edge */
+    t->outline = t->outline_w > 0;
+    t->shadow = ofx_get(ps, np, "ShadowEnable", 0) != 0;
+    t->shadow_dx = 0.05 * sane(ofx_get(ps, np, "ShadowOffsetX", 0.2), -10, 10, 0.2);
+    t->shadow_dy = 0.05 * sane(ofx_get(ps, np, "ShadowOffsetY", 0.2), -10, 10, 0.2);
+    t->shadow_blur = 0.02 * sane(ofx_get(ps, np, "ShadowBlur", 0.4), 0, 10, 0.4);
+    free(ps);
+    return t;
+}
+
+/* The older generator, "(Legacy) Text": the DXT layout; 456 bytes of settings (0x0b, 0x1c8), then the RTF text. The first
+ * copy can be stale, the keyframe's copy after it counts. Checked on a VEGAS render: the size (a point is 4/3 of 1/450 of
+ * the frame's height), tracking (1.6 x its difference from 1), colour and opacity (BGRA), the shadow's place. */
+static VegText *text_legacy(const uint8_t *b, size_t bl)
+{
+    static const uint8_t HEAD[8] = { 0x0b, 0, 0, 0, 0xc8, 1, 0, 0 };
+    const uint8_t *g = mem_find(b, bl, TEXT_GEN, 16), *q = NULL;
+    if (!g) return NULL;
+    size_t at = (size_t)(g - b) + 16;
+    for (int k = 0; k < 2 && at < bl; k++) {
+        const uint8_t *h = mem_find(b + at, bl - at, HEAD, 8);
+        if (!h || (size_t)(h - b) + 0x1d0 > bl) break;
+        if (!memcmp(h + 0x1c8, "{\\rtf", 5)) q = h;
+        at = (size_t)(h - b) + 8;
+    }
+    if (!q) return NULL;
+    VegText *t = calloc(1, sizeof *t);
+    size_t left = bl - (size_t)(q - b) - 0x1c8, len = rd32(q + 0x1c4);
+    if (!t || rtf_parse(q + 0x1c8, len < left ? len : left, 0, t) < 0) { veg_text_free(t); return NULL; }
+    t->legacy = 1;
+    t->em = 4.0 / 3.0 / 450.0;
+    t->x = 0.5 + 0.5 * sane(rdd(q + 0x1b4), -20, 20, 0);   /* taken as -1..1 across the frame, y up, like the other old effects */
+    t->y = 0.5 - 0.5 * sane(rdd(q + 0x1bc), -20, 20, 0);
+    t->anchor = 4;
+    t->tracking = 1.0 + 1.6 * (sane(rdd(q + 0x84), 0, 20, 1) - 1.0);
+    if (t->tracking < 0) t->tracking = 0;
+    t->leading = sane(rdd(q + 0x8c), 0.01, 20, 1);
+    for (int k = 0; k < 4; k++) {
+        static const int BGRA[4] = { 8, 4, 0, 12 };
+        t->rgba[k] = unit(rdf(q + 0x18c + BGRA[k]));
+        t->shadow_rgba[k] = unit(rdf(q + 0xe0 + BGRA[k]));
+        t->outline_rgba[k] = unit(rdf(q + 0x10c + BGRA[k]));
+    }
+    t->shadow = rd32(q + 0xac) == 1;
+    t->shadow_dx = sane(rdf(q + 0xd8), -2, 2, 0); t->shadow_dy = sane(rdf(q + 0xdc), -2, 2, 0);
+    t->shadow_blur = 0.05 * sane(rdf(q + 0xf0), 0, 2, 0.2);
+    t->outline = rd32(q + 0x100) == 1;
+    t->outline_w = 0.03 * sane(rdf(q + 0x11c), 0, 2, 0.05);
+    return t;
+}
+
 static int parse_media(St *s, const uint8_t *b, size_t bl)
 {
     VegProject *p = s->p;
@@ -299,8 +500,10 @@ static int parse_media(St *s, const uint8_t *b, size_t bl)
     if (idx < 0) {
         GROW(p->media, p->nmedia, s->mcap);
         idx = p->nmedia++;
+        p->media[idx].text = NULL;
     }
     VegMedia *m = &p->media[idx];
+    veg_text_free(m->text);
     memset(m, 0, sizeof *m);
     m->id = id;
     m->streams = (int)rd32(b + 0x38);
@@ -364,6 +567,16 @@ static int parse_media(St *s, const uint8_t *b, size_t bl)
         const char *br = strchr(m->path, '{');
         if (br) snprintf(m->name, sizeof m->name, "%s", br);
     }
+    if (m->type == VEG_MEDIA_TEXT) {
+        m->text = mem_find(b, bl, TEXT_GEN, 16) ? text_legacy(b, bl) : text_ofx(b, bl);
+        if (m->text) {   /* named by what it says */
+            size_t o = 0;
+            put_utf8(m->name, sizeof m->name, &o, '"');
+            for (int i = 0; i < m->text->n && o + 8 < sizeof m->name; i++) put_utf8(m->name, sizeof m->name, &o, m->text->cp[i] == '\n' ? ' ' : m->text->cp[i]);
+            put_utf8(m->name, sizeof m->name, &o, '"');
+            m->name[o] = 0;
+        }
+    }
     return 0;
 }
 
@@ -420,11 +633,12 @@ static int ofx_params(const uint8_t *b, size_t bl, char *id, size_t idsz, OfxPar
     int np = 0;
     for (uint32_t i = 0; i < count && q + 8 <= bl && np < maxp; i++) {
         uint32_t vs = rd32(b + q), nl = rd32(b + q + 4);
-        if (nl > 256 || vs > 4096 || q + 8 + nl + vs > bl) break;
+        if (nl > 256 || vs > (1u << 20) || q + 8 + nl + vs > bl) break;
         OfxParam *pr = &out[np++];
         memset(pr, 0, sizeof *pr);
         u16_utf8(b + q + 8, nl, pr->name, sizeof pr->name);
         const uint8_t *v = b + q + 8 + nl;
+        pr->raw = v; pr->rlen = vs;
         if (vs == 8) { pr->v[0] = (double)(int32_t)rd32(v); pr->nv = 1; }
         else if (vs >= 12 + 52 && (vs - 12) % 52 == 0 && rd32(v + 8) == (vs - 12) / 52) {
             /* an animated value: the value, u32 key count, then per key: double time (frames), u32 interpolation
@@ -1555,6 +1769,7 @@ void veg_free(VegProject *p)
 {
     for (int i = 0; i < p->nevents; i++) { veg_vfx_free_keys(p->events[i].vfx, p->events[i].nvfx); free(p->events[i].pan); free(p->events[i].vfx); free(p->events[i].afx); }
     for (int t = 0; t < p->ntracks; t++) { veg_vfx_free_keys(p->tracks[t].vfx, p->tracks[t].nvfx); free(p->tracks[t].vfx); free(p->tracks[t].afx); free(p->tracks[t].tmk); free(p->tracks[t].pmk); }
+    for (int i = 0; i < p->nmedia; i++) veg_text_free(p->media[i].text);
     free(p->events); free(p->tracks); free(p->media);
     memset(p, 0, sizeof *p);
 }

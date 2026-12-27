@@ -27,3 +27,6 @@ stretchq: stretchq.c ../src/mixer.c
 
 avitest: avitest.c ../src/avi.c ../src/mp4.c ../src/swvideo.c ../src/scale.c
 	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -ljpeg -lm -o $@
+
+texttest: texttest.c ../src/text.c ../src/veg.c
+	$(CC) $(CFLAGS) $$(pkg-config --cflags freetype2) $^ -lfreetype -lm -o $@

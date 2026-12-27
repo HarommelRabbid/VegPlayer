@@ -174,6 +174,26 @@ typedef struct {
     VegAfx *afx; int nafx;  /* track-level audio FX */
 } VegTrack;
 
+/* A text generator: Titles & Text (VEGAS 11+) or the legacy (Sony) Text. Both keep their text as RTF; its colours are not
+ * used, the generator has its own. Lengths are fractions of the frame's height unless noted. */
+#define VEG_TEXT_STYLES 24
+typedef struct { char font[96]; float pt; int bold, italic, underline; } VegTextStyle;
+typedef struct {
+    int legacy;
+    int n;                  /* characters; paragraphs end with '\n' (none after the last one) */
+    uint32_t *cp;           /* Unicode */
+    uint8_t *style, *align; /* per character: index into st; 0 left, 1 centre, 2 right (its paragraph's) */
+    VegTextStyle st[VEG_TEXT_STYLES]; int nst;
+    double em;              /* pixel size of one point, as a fraction of the frame's height */
+    double x, y;            /* anchor in the frame (0..1, y down) */
+    int anchor;             /* which point of the text block sits there: 0..8, left to right then top to bottom */
+    double tracking;        /* letter advances are multiplied by this */
+    double leading;         /* line spacing (x) */
+    float rgba[4], bg[4];
+    int outline; double outline_w; float outline_rgba[4];   /* width: how far it reaches past the letters */
+    int shadow; double shadow_dx, shadow_dy, shadow_blur; float shadow_rgba[4];
+} VegText;
+
 enum { VEG_MEDIA_FILE = 0, VEG_MEDIA_SOLID, VEG_MEDIA_TEXT, VEG_MEDIA_NOISE, VEG_MEDIA_GENERATOR };
 typedef struct {
     uint32_t id;
@@ -183,6 +203,7 @@ typedef struct {
     int streams;           /* stream count stored with the media (2 = video+audio, ...) */
     int used_video, used_audio;  /* number of video / audio events that use this media */
     float rgba[4];         /* solid colour generator */
+    VegText *text;         /* VEG_MEDIA_TEXT: NULL when it couldn't be read */
     double use_lo[2], use_hi[2]; /* [0]=video [1]=audio: source time range the events need (seconds, before looping) */
 } VegMedia;
 

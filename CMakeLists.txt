@@ -34,6 +34,7 @@ add_executable(${PROJECT_NAME}
   src/adec.c
   src/image.c
   src/prepare.c
+  src/text.c
   src/mixer.c
   src/scene.c
   src/export.c
@@ -54,6 +55,9 @@ add_executable(${PROJECT_NAME}
 # shine (MP3 encoder): ARM mode so its fixed-point multiply macros use the ARM instructions
 file(GLOB SHINE_SRC third_party/shine/*.c)
 set_source_files_properties(${SHINE_SRC} PROPERTIES COMPILE_FLAGS "-marm -O3 -w")
+
+# FreeType (also used by vita2d) reads the font files of ux0:data/vegplayer/fonts
+set_source_files_properties(src/text.c PROPERTIES COMPILE_FLAGS "-I${VITASDK}/arm-vita-eabi/include/freetype2")
 
 # third_party/*.h and stb_vorbis.c are compiled through image.c / adec.c
 set_source_files_properties(src/adec.c src/image.c PROPERTIES COMPILE_FLAGS "-Wno-unused-function -Wno-unused-value -Wno-unused-but-set-variable -Wno-maybe-uninitialized -Wno-implicit-fallthrough")

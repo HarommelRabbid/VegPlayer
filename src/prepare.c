@@ -3,6 +3,7 @@
 #include "common.h"
 #include "pfs.h"
 #include "media.h"
+#include "text.h"
 #include "mp4.h"
 #include "veg.h"
 
@@ -162,6 +163,12 @@ int session_open(const char *veg_path, char *err, size_t errlen)
     g_s.master = 1.0f;
     load_sidecar();
     session_auto_find_sources();
+    for (int i = 0; i < g_s.proj.nmedia; i++) if (g_s.proj.media[i].text) {   /* the text generators' fonts */
+        char extra[560];
+        snprintf(extra, sizeof extra, "%s/fonts", g_s.veg_dir);
+        text_fonts_scan(FONT_DIR, FONT_MAP, str_ieq(extra, FONT_DIR) ? NULL : extra);
+        break;
+    }
     LOG("project %s: %dx%d %.3f fps, %d tracks, %d events, %d media", veg_path, g_s.proj.width, g_s.proj.height, g_s.proj.fps,
         g_s.proj.ntracks, g_s.proj.nevents, g_s.proj.nmedia);
     return 0;
@@ -505,6 +512,14 @@ int prepare_start(void)
     }
     size_t want = (size_t)(g_cfg.cache_mb > 0 ? g_cfg.cache_mb : 176) << 20;
     size_t images_reserve = 16u << 20;
+    int tw = 0, th = 0, ntext = 0;   /* text generators: a picture of the frame each, as large as the screen */
+    {
+        /* (a small project's is drawn larger than the frame, so the letters stay sharp) */
+        double k = MIN((double)SCREEN_W / p->width, (double)SCREEN_H / p->height);
+        tw = MAX(8, (int)(p->width * k)); th = MAX(8, (int)(p->height * k));
+        for (int i = 0; i < p->nmedia; i++) if (p->media[i].text && p->media[i].used_video) ntext++;
+        images_reserve += (size_t)MIN(ntext, 16) * ((size_t)((tw + 7) & ~7) * (size_t)th * 4 + 256);
+    }
     if (g_cfg.cache_mb <= 0) {
         /* automatic budget: when the project needs more than 176 MB at full size, take more if the system has it free
          * (a plugin like DMR adds 16 MB), still leaving room for what gets allocated later */
@@ -571,6 +586,30 @@ int prepare_start(void)
         if (image_load_to_cache(m->vfile, &m->vc, 1024, 1024, err, sizeof err) < 0) snprintf(m->vmsg, sizeof m->vmsg, "picture: %s", err);
         else snprintf(m->vmsg, sizeof m->vmsg, "picture %dx%d", m->vc.src_w, m->vc.src_h);
         m->vprog = 1.0f;
+    }
+
+    /* text */
+    if (ntext) {
+        int stride = ((tw + 7) & ~7) * 4;
+        uint8_t *buf = malloc((size_t)stride * (size_t)th);
+        for (int i = 0; i < p->nmedia; i++) {
+            VegMedia *vm = &p->media[i];
+            MediaRt *m = &g_s.m[i];
+            if (!vm->text || !vm->used_video || m->vstate == MS_SKIP) continue;
+            GpuImage im;
+            uint64_t t0 = time_us();
+            if (!buf || gpu_image_alloc(&im, tw, th, 4) < 0) { snprintf(m->vmsg, sizeof m->vmsg, "picture: no memory left for this text"); continue; }
+            if (text_render(vm->text, buf, tw, th, stride) < 0) { snprintf(m->vmsg, sizeof m->vmsg, "picture: this text couldn't be drawn"); continue; }
+            m->vc.img = calloc(1, sizeof(GpuImage));
+            if (!m->vc.img) continue;
+            memcpy(im.data, buf, (size_t)stride * (size_t)th);
+            m->vc.img[0] = im; m->vc.nimg = 1;
+            m->vc.cache_w = m->vc.src_w = tw; m->vc.cache_h = m->vc.src_h = th; m->vc.bpp = 4;
+            text_describe(vm->text, m->vmsg, sizeof m->vmsg);
+            m->vprog = 1.0f;
+            LOG("text %s: %s, %dx%d in %u ms", vm->name, m->vmsg, tw, th, (unsigned)((time_us() - t0) / 1000));
+        }
+        free(buf);
     }
 
     /* 4. decoders and threads */

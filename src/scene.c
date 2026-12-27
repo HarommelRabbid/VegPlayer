@@ -1003,6 +1003,9 @@ static void build(Scene *sc, int buf, double T)
             } else if (vm->type == VEG_MEDIA_FILE) {
                 img = frame_for(&m->vc, (e->offset + tau) * e->rate);
                 pw = m->vc.src_w; ph = m->vc.src_h;
+            } else if (vm->type == VEG_MEDIA_TEXT && m->vc.nimg == 1) {   /* a still of the whole frame */
+                img = &m->vc.img[0];
+                pw = p->width; ph = p->height;
             }
             if (!img || pw <= 0 || ph <= 0) continue;   /* text / noise generators and missing sources */
             GpuLayer *L = &sc->layer[sc->n];

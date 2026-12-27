@@ -8,3 +8,6 @@ tests/vegdump
 tests/mp4test
 tests/mixtest
 tests/pipetest
+tests/texttest
+tests/avitest
+tests/stretchq

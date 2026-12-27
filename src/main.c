@@ -11,6 +11,7 @@
 #include "mixer.h"
 #include "export.h"
 #include "pfs.h"
+#include "text.h"
 #include "scene.h"
 #include "veg.h"
 #include "vexport.h"
@@ -380,7 +381,8 @@ static void project_frame(void)
         unsigned col = COL_OK;
         char status[600];
         if (vm->type == VEG_MEDIA_SOLID) snprintf(status, sizeof status, "solid colour (built in)");
-        else if (vm->type != VEG_MEDIA_FILE) { snprintf(status, sizeof status, "generator - not supported yet (skipped)"); col = COL_DIM; }
+        else if (vm->type == VEG_MEDIA_TEXT && vm->text && st != MS_SKIP) { if (!text_describe(vm->text, status, sizeof status)) col = COL_WARN; }
+        else if (vm->type != VEG_MEDIA_FILE && st != MS_SKIP) { snprintf(status, sizeof status, "generator - not supported yet (skipped)"); col = COL_DIM; }
         else if (st == MS_SKIP) { snprintf(status, sizeof status, "skipped"); col = COL_DIM; }
         else if (!file[0]) { snprintf(status, sizeof status, "MISSING - press {X} to choose"); col = COL_ERR; }
         else {
@@ -547,7 +549,7 @@ static void info_build(void)
     info_add("Tracks", COL_TEXT, "%d (%d video, %d audio)", p->ntracks, vt, at);
     info_add("Events", COL_TEXT, "%d (%d video, %d audio)", p->nevents, ve, ae);
 
-    int files = 0, solids = 0, gens = 0, unused = 0, missing = 0, skipped = 0;
+    int files = 0, solids = 0, texts = 0, gens = 0, unused = 0, missing = 0, skipped = 0;
     for (int i = 0; i < p->nmedia; i++) {
         VegMedia *vm = &p->media[i];
         if (!vm->used_video && !vm->used_audio) { unused++; continue; }
@@ -557,9 +559,28 @@ static void info_build(void)
             if ((vm->used_video && m->vstate == MS_SKIP) || (vm->used_audio && m->astate == MS_SKIP)) skipped++;
             else if ((vm->used_video && !m->vfile[0]) || (vm->used_audio && !m->afile[0])) missing++;
         } else if (vm->type == VEG_MEDIA_SOLID) solids++;
+        else if (vm->type == VEG_MEDIA_TEXT && vm->text) texts++;
         else gens++;
     }
-    info_add("Media", COL_TEXT, "%d in the pool: %d files, %d solid colours, %d other generators", p->nmedia, files, solids, gens);
+    info_add("Media", COL_TEXT, "%d in the pool: %d files, %d solid colours, %d texts, %d other generators", p->nmedia, files, solids, texts, gens);
+    if (texts) {
+        /* the fonts the texts ask for */
+        char seen[8][96]; int ns = 0;
+        for (int i = 0; i < p->nmedia; i++) {
+            const VegText *t = p->media[i].text;
+            if (!t || !p->media[i].used_video) continue;
+            for (int c = 0; c < t->n && ns < 8; c++) {
+                const VegTextStyle *f = &t->st[t->style[c]];
+                int dup = t->cp[c] <= ' ';
+                for (int k = 0; k < ns; k++) if (!strcmp(seen[k], f->font)) dup = 1;
+                if (dup) continue;
+                char d[256];
+                int how = text_font_lookup(f->font, f->bold, f->italic, d, sizeof d);
+                info_add(ns ? "" : "Fonts", how == 1 ? COL_TEXT : COL_WARN, "%s", d);
+                snprintf(seen[ns++], sizeof seen[0], "%s", f->font);
+            }
+        }
+    }
     if (unused) info_add("", COL_DIM, "%d not used on the timeline", unused);
     if (missing || skipped) info_add("", missing ? COL_ERR : COL_DIM, "%d file%s missing on the Vita, %d skipped", missing, missing == 1 ? "" : "s", skipped);
     info_sep();
@@ -1057,6 +1078,7 @@ int main(void)
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
     log_init();
+    text_fonts_setup();
     config_load();
     LOG(APP_NAME " starting");
 
