@@ -196,7 +196,7 @@ The format is reverse-engineered; these offsets came from comparing three Sparta
 | Media pool | `b28f2d5d`: id @0x3c, UTF-16 path @0x60 (full paths, so `Vidéo` folders survive) | solid |
 | Event | `168d206a`: start/length @0x10/0x18 (100 ns), rate @0x28, kind @0x47, level @0x6c, audio fades @0x88/0x90 | level and fades inferred |
 | Take | `168d206d`: in-point @0x10, media id @0x24, name @0x2a | solid |
-| Audio stretch/pitch | `d54ad82a`: method @0x0c, attribute @0x10, semitones (double) @0x14 | semitones solid; method numbering **guessed** (0 None, 1 Classic, 2 élastique: all sample events use 2) |
+| Audio stretch/pitch | `d54ad82a`: method @0x08 (0 Classic, 8 élastique), Classic attribute @0x0c (2 = A03), élastique attribute @0x10 (0 Pro, 1 Efficient), semitones (double) @0x14 | solid for Classic and élastique; None's number not seen yet |
 | Pitch Shift plug-in | in `b66a95ce`: semitones, cents, ratio (double) | values solid; *preserve duration* flag position **guessed** |
 | Vibrato plug-in | Sony Vibrato `d6802ba0`: i32 params: output gain (centi-dB), semitones x 100, modulation frequency (mHz), blend graph edges, point count, then (position ‰, height %) pairs; only `count` points are used, the pitch is 0 past the last one | checked against VEGAS renders of all system presets; output gain's unit assumed |
 | OFX effects | `1af0e4e6` with the OFX wrapper GUID: named parameters | solid for HSL Adjust, Cookie Cutter, Color Corrector (Secondary) (fitted to renders of their presets) |
@@ -212,7 +212,7 @@ The format is reverse-engineered; these offsets came from comparing three Sparta
 | Pan/Crop / Track Motion keyframe type | Pan/Crop keyframe @16, Track Motion keyframe @4: 0 Linear, 1 Hold, 2 Slow, 3 Fast, 4 Smooth, 5 Sharp | all six checked in VEGAS Pro 11 for both (test projects with one labelled keyframe pair per type) |
 | Keyframe curve shapes | Fast 1−(1−u)², Slow u², Smooth 3u²−2u³, Sharp ½+4(u−½)³, Hold: none | **measured** from a VEGAS Pro 11 render (all within 0.3 % of the move) |
 | Media path | media chunk: the first word is the path's offset (0x50 Vegas 8, 0x60, 0x80) | solid |
-| Vegas 8 differences | stretch chunk 24 bytes (semitones @0x10, no attribute); DXT Linear Blur `8dbe8301`; Solid Color floats after the generator GUID | from scan.veg (Vegas 8 and its Vegas 17 re-save) |
+| Vegas 8 differences | stretch chunk 24 bytes (semitones @0x10, no élastique); DXT Linear Blur `8dbe8301`; Solid Color floats after the generator GUID | from scan.veg (Vegas 8 and its Vegas 17 re-save) |
 | DXT effect values | the first keyframe's copy of the parameter block (the static block can be stale) | solid for Channel Blend, Gradient Map |
 | Channel Blend | 2 x 20 doubles; block 1: per output channel its weights from R,G,B,A (+1); rows normalised | Red Only = the picture's brightness in red |
 | Gradient Map | amount, stop count, 32-byte stops (B,G,R,A floats, position double) | Sunset decodes to black-orange-yellow-white |

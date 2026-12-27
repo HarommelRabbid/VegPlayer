@@ -1395,11 +1395,15 @@ static int event_chunk(St *s, const Chunk *c)
         e->vfx = np;
         e->vfx[e->nvfx++] = v;
     } else if (gpre(c, G_STRETCH) && e && bl >= 0x18) {
-        /* method @0x0c; Vegas 9+: attribute @0x10, semitones (double) @0x14; Vegas 8 (24-byte chunk): semitones @0x10 */
+        /* @0x08 the method: 0 Classic, 8 elastique (None's value hasn't been seen); @0x0c Classic's attribute, from 0
+         * (2 = A03); then semitones (double) in Vegas 8 (24-byte chunk), or since elastique came (Vegas 9.0c) elastique's
+         * attribute @0x10 (0 Pro, 1 Efficient, then the Soloist ones) and semitones @0x14. From the Vegas 8 project
+         * known to use Classic A03 and what 21 others store */
         int v8 = bl < 0x1c;
         e->has_stretch = 1;
-        e->stretch_method = (int)rd32(b + 0x0c);
-        e->stretch_attr = v8 ? 0 : (int)rd32(b + 0x10);
+        uint32_t me = rd32(b + 0x08);
+        e->stretch_method = me == 8 ? VEG_STRETCH_ELASTIQUE : me == 0 ? VEG_STRETCH_CLASSIC : VEG_STRETCH_NONE;
+        e->stretch_attr = (int)rd32(b + (e->stretch_method == VEG_STRETCH_ELASTIQUE && !v8 ? 0x10 : 0x0c));
         double ps = rdd(b + (v8 ? 0x10 : 0x14));
         e->pitch_semis = (ps > -100 && ps < 100) ? ps : 0;
     } else if (gpre(c, G_AFX_CHAIN) && e) {
