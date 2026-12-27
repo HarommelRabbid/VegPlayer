@@ -12,3 +12,4 @@ tests/texttest
 tests/avitest
 tests/stretchq
 tests/aacpostest
+tests/framesel

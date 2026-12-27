@@ -15,6 +15,7 @@ typedef struct {
     float *pts;             /* nframes presentation times (seconds), ascending */
     int *slot;              /* per frame: index into img, or -1 */
     GpuImage *img; int nimg;
+    int nfull;              /* the first nfull are full size, the rest smaller: frames only seen strongly blurred */
     GpuImage *imgq;         /* per slot: a quarter-size copy (or NULL): small layers sample it, faster and no shimmer */
     int cache_w, cache_h, bpp;
     int want_q;             /* make the quarter-size copies (the small-layer option) */

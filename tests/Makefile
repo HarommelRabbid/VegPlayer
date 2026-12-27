@@ -33,3 +33,6 @@ texttest: texttest.c ../src/text.c ../src/veg.c
 
 aacpostest: aacpostest.c ../src/aacpos.h
 	$(CC) $(CFLAGS) aacpostest.c -o $@
+
+framesel: framesel.c ../src/framesel.c ../src/veg.c
+	$(CC) $(CFLAGS) $^ -lm -o $@

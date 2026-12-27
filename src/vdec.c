@@ -12,6 +12,7 @@
  * Frames come out in display order; each access unit carries its display index as PTS. */
 #include "common.h"
 #include "media.h"
+#include "framesel.h"
 #include "mp4.h"
 
 #include <malloc.h>
@@ -226,7 +227,7 @@ typedef struct {
     VideoCache *vc;
     const uint8_t *need;
     int *pending; int npending;     /* display indices fed to the decoder, not yet output */
-    int next_slot;
+    int next_slot[2];               /* full-size frames, small ones */
     uint8_t *scratch;
     int src_w, src_h;
     int produced;
@@ -252,8 +253,10 @@ static void got_picture(Ctx *c, Dec *d, const SceAvcdecPicture *pic)
     k = c->pending[at];
     c->pending[at] = c->pending[--c->npending];
     VideoCache *vc = c->vc;
-    if (k < 0 || k >= vc->nframes || !c->need[k] || vc->slot[k] >= 0 || c->next_slot >= vc->nimg) return;
-    int s = c->next_slot++;
+    if (k < 0 || k >= vc->nframes || !c->need[k] || vc->slot[k] >= 0) return;
+    int low = (c->need[k] & NEED_LOW) != 0;
+    if (c->next_slot[low] >= (low ? vc->nimg : MIN(vc->nfull, vc->nimg))) return;
+    int s = c->next_slot[low]++;
     downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, &vc->img[s], 0, c->scratch);
     if (vc->imgq && vc->imgq[s].data) downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, &vc->imgq[s], 0, c->scratch);
     vc->slot[k] = s;
@@ -341,6 +344,7 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
             full ? "full" : "TV", t->matrix, t->full_range);
     }
     c.by_order = t->decode_order;
+    c.next_slot[1] = vc->nfull;
     c.vc = vc; c.need = need; c.pending = pend; c.src_w = w; c.src_h = h;
 
     int total_need = 0;

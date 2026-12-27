@@ -22,7 +22,7 @@ int main(int argc, char **argv)
     if (argc > 2 && swvideo_handles(t)) {
         int div = getenv("DIV") ? atoi(getenv("DIV")) : 1, n = (int)t->n;
         VideoCache vc = { 0 };
-        vc.nframes = vc.nimg = n; vc.cache_w = t->width / div; vc.cache_h = t->height / div; vc.bpp = 4;
+        vc.nframes = vc.nimg = n;  vc.nfull = vc.nimg; vc.cache_w = t->width / div; vc.cache_h = t->height / div; vc.bpp = 4;
         vc.img = calloc((size_t)n, sizeof *vc.img); vc.slot = malloc(sizeof(int) * (size_t)n);
         uint8_t *need = malloc((size_t)n); memset(need, 1, (size_t)n);
         for (int i = 0; i < n; i++) { GpuImage *g = &vc.img[i]; vc.slot[i] = -1; g->w = g->stride = vc.cache_w; g->h = vc.cache_h; g->bpp = 4; g->data = calloc((size_t)g->w * (size_t)g->h, 4); }

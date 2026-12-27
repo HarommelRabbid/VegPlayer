@@ -826,7 +826,7 @@ static const GpuImage *frame_for(const VideoCache *vc, double src)
     if (vc->duration > 0) { src = fmod(src, vc->duration); if (src < 0) src += vc->duration; }
     int lo = 0, hi = vc->nframes - 1, k = 0;
     while (lo <= hi) { int mid = (lo + hi) / 2; if (vc->pts[mid] <= src + 1e-4) { k = mid; lo = mid + 1; } else hi = mid - 1; }
-    for (int d = 0; d < 8; d++) {   /* nearest cached frame (frames are only missing if the cache had to be thinned) */
+    for (int d = 0; d < 64; d++) {   /* nearest cached frame (frames are only missing if the cache had to be thinned) */
         if (k - d >= 0 && vc->slot[k - d] >= 0) return &vc->img[vc->slot[k - d]];
         if (k + d < vc->nframes && vc->slot[k + d] >= 0) return &vc->img[vc->slot[k + d]];
     }

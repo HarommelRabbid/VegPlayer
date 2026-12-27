@@ -3,6 +3,7 @@
 #include "common.h"
 #include "pfs.h"
 #include "media.h"
+#include "framesel.h"
 #include "text.h"
 #include "mp4.h"
 #include "veg.h"
@@ -253,7 +254,9 @@ typedef struct {
     Mp4File mp4; int mp4_ok;
     uint8_t *need;            /* per display frame */
     int nneed;
-    int cw, ch, bpp;
+    int cw, ch, lw, lh;       /* cached size: of the frames, of those only seen blurred */
+    FrameSel sel;
+    double full4, low4;       /* bytes at that size, RGBA */
 } VJob;
 
 static VJob *g_vjobs; static int g_nvjobs;
@@ -288,6 +291,7 @@ static int video_worker(unsigned argc, void *argp)
                 for (int k = vc->nframes - 1; k >= 0; k--) { if (vc->slot[k] >= 0) last = vc->slot[k]; else if (vj->need[k] && last >= 0) vc->slot[k] = last; }
                 vc->ok = 1;
                 snprintf(m->vmsg, sizeof m->vmsg, "%s %dx%d -> %d frames cached at %dx%d", codec, vc->src_w, vc->src_h, vc->nimg, vc->cache_w, vc->cache_h);
+                if (vc->nimg > vc->nfull) { size_t l = strlen(m->vmsg); snprintf(m->vmsg + l, sizeof m->vmsg - l, " (%d of them smaller, for blurs)", vc->nimg - vc->nfull); }
             } else {
                 snprintf(m->vmsg, sizeof m->vmsg, "video: %s", err);
                 LOG("%s: %s", vm->name, err);
@@ -472,31 +476,21 @@ int prepare_start(void)
         vc->duration = ct[t->n - 1] + last_d;
         free(ct);
         vc->src_w = t->width; vc->src_h = t->height;
-        /* frames used */
-        Rng *r = NULL;
-        int n = 0, cap = 0;
-        for (int e = 0; e < p->nevents; e++) {
-            VegEvent *ev = &p->events[e];
-            if (ev->kind != VEG_KIND_VIDEO || ev->media != i) continue;
-            add_range(&r, &n, &cap, ev->offset * ev->rate, (ev->offset + ev->length) * ev->rate + 1e-4, vc->duration);
-        }
-        n = merge_ranges(r, n, 0);
-        for (int q = 0; q < n; q++) {
-            /* the frame on screen at r.a is the last one starting at or before it */
-            int lo = 0, hi = vc->nframes - 1, first = 0;
-            while (lo <= hi) { int mid = (lo + hi) / 2; if (vc->pts[mid] <= r[q].a) { first = mid; lo = mid + 1; } else hi = mid - 1; }
-            for (int k = first; k < vc->nframes && vc->pts[k] < r[q].b; k++) vj->need[k] = 1;
-        }
-        free(r);
-        for (int k = 0; k < vc->nframes; k++) vj->nneed += vj->need[k];
         /* cache size: never larger than the screen */
         double s = MIN(1.0, MIN((double)SCREEN_W / t->width, (double)SCREEN_H / t->height));
         vj->cw = MAX(16, (int)(t->width * s)); vj->ch = MAX(16, (int)(t->height * s));
-        need_bytes4 += (double)vj->nneed * (((vj->cw + 7) & ~7) * vj->ch + (g_s.m[vj->media].vc.want_q ? ((QUARTER(vj->cw) + 7) & ~7) * QUARTER(vj->ch) : 0)) * 4;
+        /* frames used */
+        frames_select(p, i, vc->pts, vc->nframes, vc->duration, vj->cw, vj->ch, gpu_pass_ok(PASS_BLUR), vj->need, &vj->sel);
+        vj->nneed = vj->sel.nfull + vj->sel.nlow;
+        vj->lw = MAX(16, (int)(vj->cw * vj->sel.low)); vj->lh = MAX(16, (int)(vj->ch * vj->sel.low));
+        vj->full4 = (double)vj->sel.nfull * (((vj->cw + 7) & ~7) * vj->ch + (vc->want_q ? ((QUARTER(vj->cw) + 7) & ~7) * QUARTER(vj->ch) : 0)) * 4;
+        vj->low4 = (double)vj->sel.nlow * (((vj->lw + 7) & ~7) * vj->lh) * 4;
+        need_bytes4 += vj->full4 + vj->low4;
         if (!swvideo_handles(t)) { max_w = MAX(max_w, t->width); max_h = MAX(max_h, t->height); nhw++; }
         if (t->max_ref_frames + 1 > max_refs) max_refs = t->max_ref_frames + 1;
         if (t->codec == 0x6D703476u) nm4v++;
-        LOG("%s: %dx%d, %u frames, %.2f s, %d needed, refs %d", vm->name, t->width, t->height, t->n, vc->duration, vj->nneed, t->max_ref_frames);
+        LOG("%s: %dx%d, %u frames, %.2f s, %d needed + %d for blurred events at %.2f, refs %d", vm->name, t->width, t->height, t->n, vc->duration,
+            vj->sel.nfull, vj->sel.nlow, vj->sel.low, t->max_ref_frames);
         g_nvjobs++;
     }
     if (max_refs > 16) max_refs = 16;
@@ -507,7 +501,8 @@ int prepare_start(void)
             if (swvideo_handles(&g_vjobs[j].mp4.video)) continue;
             snprintf(g_s.m[g_vjobs[j].media].vmsg, sizeof g_s.m[0].vmsg, "video: hardware decoder unavailable (%dx%d, see log)", max_w, max_h);
             mp4_close(&g_vjobs[j].mp4); g_vjobs[j].mp4_ok = 0;
-            g_vjobs[j].nneed = 0;
+            g_vjobs[j].nneed = 0; g_vjobs[j].full4 = g_vjobs[j].low4 = 0;
+            memset(g_vjobs[j].need, 0, (size_t)g_s.m[g_vjobs[j].media].vc.nframes);
         }
     }
     size_t want = (size_t)(g_cfg.cache_mb > 0 ? g_cfg.cache_mb : 176) << 20;
@@ -541,39 +536,42 @@ int prepare_start(void)
     double avail = (double)got - (double)images_reserve - 65536;
     if (avail < (4 << 20)) avail = 4 << 20;
     int bpp = 4;
-    double scale = 1.0;
-    if (need_bytes4 > avail) {
-        bpp = 2;
-        if (need_bytes4 / 2 > avail) scale = sqrt(avail / (need_bytes4 / 2)) * 0.97;
+    if (need_bytes4 > avail) bpp = 2;
+    LOG("cache: %.1f MB needed at full size, %.1f MB available -> %d bytes/pixel", need_bytes4 / 1048576.0, avail / 1048576.0, bpp);
+    CacheShare *share = calloc((size_t)MAX(g_nvjobs, 1), sizeof *share);
+    for (int j = 0; j < g_nvjobs && share; j++) {
+        share[j].full = g_vjobs[j].full4 * bpp / 4; share[j].low_bytes = g_vjobs[j].low4 * bpp / 4; share[j].low = g_vjobs[j].sel.low;
     }
-    if (scale < 0.25) scale = 0.25;   /* below that, keep every other frame instead */
-    LOG("cache: %.1f MB needed at full size, %.1f MB available -> %d bytes/pixel, scale %.2f", need_bytes4 / 1048576.0, avail / 1048576.0, bpp, scale);
+    if (share) cache_share(share, g_nvjobs, bpp == 2 ? avail * 0.97 : avail);
     for (int j = 0; j < g_nvjobs; j++) {
         VJob *vj = &g_vjobs[j];
         VideoCache *vc = &g_s.m[vj->media].vc;
+        double scale = share ? share[j].scale : 0.25;
+        int step = share ? share[j].step : 1;
         vj->cw = MAX(16, (int)(vj->cw * scale)); vj->ch = MAX(16, (int)(vj->ch * scale));
+        vj->lw = MIN(vj->lw, vj->cw); vj->lh = MIN(vj->lh, vj->ch);
         vc->cache_w = vj->cw; vc->cache_h = vj->ch; vc->bpp = bpp;
-        size_t per = ((size_t)((vj->cw + 7) & ~7) * (size_t)vj->ch + (vc->want_q ? (size_t)((QUARTER(vj->cw) + 7) & ~7) * (size_t)QUARTER(vj->ch) : 0)) * (size_t)bpp;
-        size_t left = gpu_arena_capacity() - gpu_arena_used();
-        left = left > images_reserve ? left - images_reserve : 0;
-        int fit = (int)(left / (per + 256));
-        int keep = vj->nneed;
-        if (keep > fit) {   /* still too much: thin out the needed frames evenly */
-            int step = (keep + fit - 1) / MAX(fit, 1), c = 0;
+        if (step > 1) {   /* still too much: thin out the needed frames evenly */
+            int c = 0;
             for (int k = 0; k < vc->nframes; k++) if (vj->need[k]) { if (c++ % step) vj->need[k] = 0; }
-            keep = 0;
-            for (int k = 0; k < vc->nframes; k++) keep += vj->need[k];
-            LOG("cache: %s thinned to %d frames", g_s.proj.media[vj->media].name, keep);
         }
+        int nfull = 0, keep = 0;
+        for (int k = 0; k < vc->nframes; k++) { nfull += vj->need[k] == NEED_FULL; keep += vj->need[k] != 0; }
+        LOG("cache: %s: %d frames at %dx%d + %d at %dx%d (scale %.2f, 1 in %d kept)", g_s.proj.media[vj->media].name, nfull, vj->cw, vj->ch,
+            keep - nfull, vj->lw, vj->lh, scale, step);
+        vc->nfull = nfull;
         vc->img = calloc((size_t)(keep ? keep : 1), sizeof(GpuImage));
         vc->imgq = vc->want_q ? calloc((size_t)(keep ? keep : 1), sizeof(GpuImage)) : NULL;
         vc->nimg = 0;
         for (int k = 0; k < keep && vc->img; k++) {
-            if (gpu_image_alloc(&vc->img[k], vj->cw, vj->ch, bpp) < 0) break;
-            if (vc->imgq && gpu_image_alloc(&vc->imgq[k], QUARTER(vj->cw), QUARTER(vj->ch), bpp) < 0) memset(&vc->imgq[k], 0, sizeof(GpuImage));
+            int low = k >= nfull;   /* the low ones last */
+            if (gpu_image_alloc(&vc->img[k], low ? vj->lw : vj->cw, low ? vj->lh : vj->ch, bpp) < 0) break;
+            if (vc->imgq && !low && gpu_image_alloc(&vc->imgq[k], QUARTER(vj->cw), QUARTER(vj->ch), bpp) < 0) memset(&vc->imgq[k], 0, sizeof(GpuImage));
             vc->nimg++;
         }
+        if (vc->nimg < keep) LOG("cache: only %d of %d frames fit", vc->nimg, keep);
     }
+    free(share);
     /* white pixel for solid colours */
     if (gpu_image_alloc(&g_s.white, 1, 1, 4) == 0) memset(g_s.white.data, 0xFF, 32);
 

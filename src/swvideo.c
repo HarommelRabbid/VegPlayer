@@ -3,6 +3,7 @@
  * playback, so the CPU is quick enough; JPEGs shown small are decoded at a reduced size (1/8 steps). */
 #include "common.h"
 #include "media.h"
+#include "framesel.h"
 #include "mp4.h"
 
 #include <setjmp.h>
@@ -191,14 +192,16 @@ static int raw_frame(const Mp4Track *t, const uint8_t *p, size_t len, uint8_t *o
 int swvideo_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile float *progress, volatile int *cancel, char *err, size_t errlen)
 {
     Mp4Track *t = &mf->video;
-    int w = t->width, h = t->height, n = (int)t->n, total = 0, done = 0, errors = 0, slot = 0;
+    int w = t->width, h = t->height, n = (int)t->n, total = 0, done = 0, errors = 0, next[2] = { 0, vc->nfull }, kept = 0;
     uint32_t mx = 0;
     for (int k = 0; k < n; k++) if (need[k]) { total++; if (t->s[k].size > mx) mx = t->s[k].size; }
     uint8_t *raw = malloc((size_t)mx + 64), *rgba = calloc((size_t)w * (size_t)h, 4);
     uint8_t *scratch = malloc(downscale_scratch_size(w, h, vc->cache_w, vc->cache_h));
     if (!raw || !rgba || !scratch) { free(raw); free(rgba); free(scratch); snprintf(err, errlen, "out of memory"); return -1; }
-    for (int k = 0; k < n && !*cancel && slot < vc->nimg; k++) {   /* every frame stands alone: file order = display order */
+    for (int k = 0; k < n && !*cancel; k++) {   /* every frame stands alone: file order = display order */
         if (!need[k]) continue;
+        int low = (need[k] & NEED_LOW) != 0, slot = next[low];
+        if (slot >= (low || vc->nimg < vc->nfull ? vc->nimg : vc->nfull)) continue;
         int dw = w, dh = h, r = mp4_read_sample(mf, t, (uint32_t)k, raw);
         if (r == 0) {
             memset(raw + t->s[k].size, 0, 64);
@@ -209,10 +212,10 @@ int swvideo_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatil
         if (r < 0) { if (errors++ < 8) LOG("swvideo: frame %d is damaged", k); continue; }
         downscale_rgba(rgba, w * 4, dw, dh, &vc->img[slot], 0, scratch);
         if (vc->imgq && vc->imgq[slot].data) downscale_rgba(rgba, w * 4, dw, dh, &vc->imgq[slot], 0, scratch);
-        vc->slot[k] = slot++;
+        vc->slot[k] = slot; next[low]++; kept++;
     }
     free(raw); free(rgba); free(scratch);
-    LOG("swvideo: %s: kept %d of %d needed frames (%d errors)", swvideo_name(t), slot, total, errors);
-    if (!slot) { snprintf(err, errlen, "no frames could be decoded"); return -1; }
+    LOG("swvideo: %s: kept %d of %d needed frames (%d errors)", swvideo_name(t), kept, total, errors);
+    if (!kept) { snprintf(err, errlen, "no frames could be decoded"); return -1; }
     return 0;
 }

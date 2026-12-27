@@ -29,6 +29,7 @@ add_executable(${PROJECT_NAME}
   src/swvideo.c
   src/gpu.c
   src/scale.c
+  src/framesel.c
   src/sharptext.c
   src/vdec.c
   src/adec.c

@@ -243,6 +243,9 @@ Button hints use the console's own button glyphs from `sa0:data/font/pvf/psexcha
 Sparta remixes reuse a few seconds of a source thousands of times (the sample projects use 0.1–6.5 s of each video),
 so preparing decodes only the frames the timeline shows, with the hardware H.264 decoder, into a frame cache in
 GPU memory (CDRAM first, then mapped RAM; RGBA or RGB565, sized to fit the budget). Playback never seeks a decoder.
+Two kinds of frames are kept sparingly: for a sped-up event only the frames VEGAS would show (one per project frame), and
+frames that are only ever seen strongly blurred at the size the blur works at. When memory is still short, long sources
+shrink first and short ones keep their full size (`src/framesel.c`, `tests/framesel.c`; the log's "cache:" lines tell).
 
 - **main thread**: UI and sceGxm submission (vita2d context), vsync'd at 60 Hz.
 - Optional (Options > "Small-layer frame copies", off by default): every cached frame also gets a quarter-size copy
