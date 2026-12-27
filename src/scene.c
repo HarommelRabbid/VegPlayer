@@ -362,7 +362,7 @@ static int chain_blurs(const Chain *c)
  *   1. the picture, with room around it for the blur to spill into, halved in size step by step (each step averages
  *      2x2 texels) down to where one tap step of the blur is about one texel;
  *   2. the blur at that size: Linear in its one direction; Gaussian across, then down (both axes, each with its own
- *      amount); every tap then lands next to the last, so the result is continuous;
+ *      amount), twice each unless Options say faster;
  *   3. the layer draws the small result scaled back up (bilinear: smooth, since it is blurred).
  * Radial Blur keeps the picture's size and runs twice, the second pass 1/8 as long, filling in between the first's
  * taps. Sizes are rounded to a few steps so render targets get reused from frame to frame. */
@@ -406,8 +406,9 @@ static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *
     float Fx = tw * RW, Fy = th * RH, sx = 1, sy = 1;
     if (!radial) {
         float rx = fmaxf(fabsf(d1[0]), fabsf(d2[0])) * tw, ry = fmaxf(fabsf(d1[1]), fabsf(d2[1])) * th;
-        if (rx > 8) sx = 8 / rx;
-        if (ry > 8) sy = 8 / ry;
+        const float R = g_cfg.blur_full ? 12 : 8;   /* texels from the centre to the outermost tap */
+        if (rx > R) sx = R / rx;
+        if (ry > R) sy = R / ry;
     }
     if (Fx * sx > 1024) sx = 1024 / Fx;
     if (Fy * sy > 1024) sy = 1024 / Fy;
@@ -425,7 +426,20 @@ static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *
         lw[nl] = bw; lh[nl] = bh; nl++;
         cx = (float)bw; cy = (float)bh;
     }
-    int nb = radial ? 2 : gauss ? ((fabsf(d1[0]) + fabsf(d1[1]) > 1e-4f) + (fabsf(d2[0]) + fabsf(d2[1]) > 1e-4f)) : 1;
+    /* the blur's own passes. One pass of 17 taps leaves a faint woven grid (the taps fall between texels, and the small
+     * result is then scaled up): at full quality each direction runs twice. Gaussian: two of 1 / sqrt(2) the size, which
+     * add up to the whole; Linear: the second one as long as the gap between the first one's taps */
+    float pass[4][2];
+    int nb = 0, twice = g_cfg.blur_full != 0;
+    if (radial) nb = 2;
+    else for (int ax_ = 0; ax_ < (gauss ? 2 : 1); ax_++) {
+        const float *d = ax_ ? d2 : d1;
+        if (fabsf(d[0]) + fabsf(d[1]) <= 1e-4f) continue;
+        for (int q = 0; q <= twice; q++) {
+            float k = !twice ? 1.0f : gauss ? 0.70710678f : q ? 0.0625f : 1.0f;
+            pass[nb][0] = d[0] * k; pass[nb][1] = d[1] * k; nb++;
+        }
+    }
     int total = nl + nb;
     if (nb == 0 || sc->nstage + total > MAX_STAGES || (L->nst && L->st0 + L->nst != sc->nstage)) return 0;
     int first = sc->nstage;
@@ -460,8 +474,7 @@ static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *
             G->dir[3] = from_src ? cen[1] : (cen[1] + ey) / RH;
             G->rad[0] = (float)v->amount * (b == 0 ? 1.0f : 0.125f);
         } else {
-            const float *d = gauss && (b == 1 || fabsf(d1[0]) + fabsf(d1[1]) <= 1e-4f) ? d2 : d1;
-            G->dir[0] = d[0] * kx; G->dir[1] = d[1] * ky;
+            G->dir[0] = pass[b][0] * kx; G->dir[1] = pass[b][1] * ky;
         }
     }
     if (!L->nst) L->st0 = first;

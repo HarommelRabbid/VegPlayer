@@ -803,7 +803,7 @@ static void options_frame(void)
     snprintf(rows[8], 160, "Track Motion shadow and glow:  %s", g_cfg.tm_fx ? "drawn" : "off");
     snprintf(rows[9], 160, "Reverb (audio track FX):  %s", g_cfg.reverb ? "on" : "off");
     snprintf(rows[10], 160, "AAC sound placed by the file's timestamps:  %s", g_cfg.aac_times ? "on" : "off (packets one after another)");
-    snprintf(rows[11], 160, "Blurred layers read:  %s", g_cfg.blur_full ? "the full-size frame" : "the small copy when shown small (faster)");
+    snprintf(rows[11], 160, "Blur quality:  %s", g_cfg.blur_full ? "best" : "faster");
     for (int i = 0; i < 12; i++) {
         int y = 54 + i * 26;
         if (i == g_osel) vita2d_draw_rectangle(10, y, SCREEN_W - 20, 24, COL_SEL);

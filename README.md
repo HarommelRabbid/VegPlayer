@@ -102,7 +102,8 @@ identified from a single project, so tell us if a track is silent that shouldn't
 Each packet's sound goes at its own timestamp (option "AAC sound placed by the file's timestamps", on by default), so gaps
 and damaged packets don't shift what follows.
 
-**Blurred layers** read the full-size frame instead of the small copy (option "Blurred layers read").
+**Blurs** read the full-size frame instead of the small copy, and Linear and Gaussian Blur run each direction twice, which
+removes a faint woven grid (option "Blur quality": best or faster).
 
 **Text.** Both of VEGAS's text generators are drawn: **Titles & Text** (VEGAS 11+) and **(Legacy) Text** (all versions):
 font, size, bold / italic / underline, alignment, colour and opacity, position, scale, letter and line spacing, outline and

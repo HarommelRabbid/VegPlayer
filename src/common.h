@@ -61,7 +61,7 @@ typedef struct {
     int reverb;               /* play the audio tracks' Reverb */
     char last_dir[512];
     int aac_times;            /* place decoded AAC by the file's timestamps (0: one packet right after the other) */
-    int blur_full;            /* layers with a blur read the full-size frame, not the small copy */
+    int blur_full;            /* best blurs: from the full-size frame, not the small copy, each direction in two passes */
 } Config;
 extern Config g_cfg;
 void config_load(void);
