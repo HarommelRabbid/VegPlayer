@@ -99,7 +99,15 @@ int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v)
     init.numOfRefFrames = (uint32_t)max_refs;
     init.numOfStreams = 1;
     int r = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
-    if (r < 0) { LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) failed 0x%08X", max_w, max_h, max_refs, r); return r; }
+    if (r < 0) {
+        SceKernelFreeMemorySizeInfo fm;
+        memset(&fm, 0, sizeof fm);
+        fm.size = sizeof fm;
+        sceKernelGetFreeMemorySize(&fm);
+        LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) failed 0x%08X (contiguous memory free: %d KB)", max_w, max_h, max_refs, r,
+            fm.size_phycont >> 10);
+        return r;
+    }
     g_vdec_inited = 1;
     g_max_w = (int)init.horizontal; g_max_h = (int)init.vertical; g_max_refs = max_refs;
 
