@@ -334,6 +334,9 @@ static void run_open(Run *r, const VegTextStyle *st, double em)
     else { r->asc = f->face->ascender / u * em; r->desc = -f->face->descender / u * em; }
 }
 
+/* how much further apart Windows sets the letters of a made-up bold, spaces less (measured on a VEGAS render, Ink Free) */
+static double fake_adv(uint32_t c, double em) { return c == ' ' || c == 0xA0 ? em / 100 : em / 40; }
+
 /* a letter's advance in pixels; with a mask, also draw it with its pen at (x, y) */
 static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
 {
@@ -344,13 +347,13 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
             FT_Set_Char_Size(r->face, 0, (FT_F26Dot6)(r->em * 64 + 0.5), 72, 72);
             if (FT_Load_Glyph(r->face, gi, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) return 0;
             FT_GlyphSlot g = r->face->glyph;
-            double adv = g->linearHoriAdvance / 65536.0 + (r->fake_bold && c != '\n' ? r->em / 40 : 0);   /* as Windows spaces a made-up bold */
+            double adv = g->linearHoriAdvance / 65536.0 + (r->fake_bold ? fake_adv(c, r->em) : 0);
             if (M && g->format == FT_GLYPH_FORMAT_OUTLINE && g->outline.n_points > 0) {
                 FT_Outline *o = &g->outline;
                 if (r->fake_bold) {   /* checked on VEGAS output with Ink Free: strokes, height and spacing all grow by 1/40 em */
                     FT_Pos k = (FT_Pos)(r->em * 64 / 40);
                     FT_Outline_EmboldenXY(o, k, k);
-                    FT_Outline_Translate(o, 0, -k / 2);
+                    FT_Outline_Translate(o, 0, -k / 7);
                 }
                 if (r->fake_ital) { FT_Matrix sk = { 0x10000, 0x5700, 0, 0x10000 }; FT_Outline_Transform(o, &sk); }
                 double fx = floor(x), fy = floor(y);
@@ -369,7 +372,7 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
         float sz = (float)r->em * g_pvf.unit;
         scePvfSetCharSize(f, sz, sz);
         if (scePvfGetCharInfo(f, (ScePvfCharCode)c, &ci) < 0) return 0;
-        double adv = ci.glyphMetrics.horizontalAdvance64 / 64.0 + (r->fake_bold ? r->em / 40 : 0);
+        double adv = ci.glyphMetrics.horizontalAdvance64 / 64.0 + (r->fake_bold ? fake_adv(c, r->em) : 0);
         if (M && scePvfGetCharImageRect(f, (ScePvfCharCode)c, &rc) >= 0 && rc.width && rc.height && fabs(x) < 30000 && fabs(y) < 30000) {
             int ix = (int)floor(ci.glyphMetrics.horizontalBearingX64 / 64.0), iy = (int)ceil(ci.glyphMetrics.horizontalBearingY64 / 64.0);
             int bw = rc.width + 4, bh = rc.height + 4;
