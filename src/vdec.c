@@ -55,6 +55,24 @@ static SceUID g_dec_mem = -1, g_pic_mem = -1;
 static void *g_dec_base; static uint8_t *g_pic_base;
 static size_t g_dec_size;
 
+/* decoder memory: from the 26 MB contiguous pool, or from video memory when that is short. The decoder library itself
+ * can only use the pool, and so does a screen recorder running next to the app; the decoder takes its pictures from
+ * either (its own default is video memory). The frame buffer must be aligned to 1 MB. */
+static SceUID dec_mem_alloc(const char *name, size_t size)
+{
+    SceUID uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, size, NULL);
+    if (uid >= 0) return uid;
+    SceKernelAllocMemBlockOpt opt;
+    memset(&opt, 0, sizeof opt);
+    opt.size = sizeof opt;
+    opt.attr = 4;   /* has an alignment */
+    opt.alignment = 1u << 20;
+    SceUID v = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size, &opt);
+    LOG("vdec: %s: %u KB: contiguous pool 0x%08X, video memory %s0x%08X", name, (unsigned)(size >> 10), (unsigned)uid,
+        v < 0 ? "too: " : "used: ", (unsigned)v);
+    return v;
+}
+
 static int g_m4v_inited;
 
 /* the MPEG-4 library set-up: the public sceVideodecInitLibrary refuses type 0x1002 (0x80620802), the Internal one
@@ -82,7 +100,15 @@ int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v)
     init.numOfRefFrames = (uint32_t)max_refs;
     init.numOfStreams = 1;
     int r = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
-    if (r < 0) { LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) failed 0x%08X", max_w, max_h, max_refs, r); return r; }
+    if (r < 0) {
+        SceKernelFreeMemorySizeInfo fm;
+        memset(&fm, 0, sizeof fm);
+        fm.size = sizeof fm;
+        sceKernelGetFreeMemorySize(&fm);
+        LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) failed 0x%08X (contiguous memory free: %d KB)", max_w, max_h, max_refs, r,
+            fm.size_phycont >> 10);
+        return r;
+    }
     g_vdec_inited = 1;
     g_max_w = (int)init.horizontal; g_max_h = (int)init.vertical; g_max_refs = max_refs;
 
@@ -94,11 +120,11 @@ int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v)
     r = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &info);
     if (r < 0) { LOG("vdec: size query failed 0x%08X", r); vdec_global_term(); return r; }
     g_dec_size = ALIGN_MB(info.frameMemSize);
-    g_dec_mem = sceKernelAllocMemBlock("vp_avcdec", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, g_dec_size, NULL);
+    g_dec_mem = dec_mem_alloc("vp_avcdec", g_dec_size);
     size_t psz = ALIGN_MB((size_t)g_max_w * (size_t)g_max_h * 4);
-    g_pic_mem = sceKernelAllocMemBlock("vp_avcpic", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, psz, NULL);
+    g_pic_mem = dec_mem_alloc("vp_avcpic", psz);
     if (g_dec_mem < 0 || g_pic_mem < 0) {
-        LOG("vdec: no physically contiguous memory (%u KB + %u KB)", (unsigned)(g_dec_size >> 10), (unsigned)(psz >> 10));
+        LOG("vdec: no memory for the decoder (%u KB + %u KB)", (unsigned)(g_dec_size >> 10), (unsigned)(psz >> 10));
         vdec_global_term();
         return -1;
     }
@@ -125,7 +151,7 @@ typedef struct {
     const Codec *codec;
     SceAvcdecCtrl ctrl;
     SceUID m4v_mem;         /* MPEG-4: its own decoder memory */
-    uint8_t *pic;           /* RGBA8888 output picture (physically contiguous, uncached) */
+    uint8_t *pic;           /* RGBA8888 output picture (contiguous pool or video memory, uncached) */
     int pitch, fw, fh;      /* picture buffer pitch / size in pixels */
     int created;
     int w, h, refs;
@@ -157,7 +183,7 @@ static int dec_create(Dec *d, const Codec *codec, int w, int h, int refs, char *
         r = sceM4vdecQueryDecoderMemSize(TYPE_M4V, &q, &info);
         if (r < 0) { snprintf(err, errlen, "MPEG-4 decoder size query failed (0x%08X)", r); return -1; }
         size_t sz = ALIGN_MB(info.frameMemSize);
-        d->m4v_mem = sceKernelAllocMemBlock("vp_m4vdec", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, sz, NULL);
+        d->m4v_mem = dec_mem_alloc("vp_m4vdec", sz);
         if (d->m4v_mem < 0) { snprintf(err, errlen, "no contiguous memory for the MPEG-4 decoder (0x%08X)", d->m4v_mem); d->m4v_mem = 0; return -1; }
         void *base = NULL;
         sceKernelGetMemBlockBase(d->m4v_mem, &base);
