@@ -332,7 +332,7 @@ static int audio_job(int i)
         VegEvent *ev = &p->events[e];
         if (ev->kind != VEG_KIND_AUDIO || ev->media != i) continue;
         double s0 = ev->offset * ev->rate, len = ev->length * event_audio_speed(ev) * event_vibrato_reach(ev, &p->tracks[ev->track]);
-        double grain = 0.15 * (1.0 + fabs(ev->pitch_semis) / 12.0);   /* granular pitch shifting reads a little around */
+        double grain = fmax(0.3, 0.15 * (1.0 + fabs(ev->pitch_semis) / 12.0));   /* pitch shifting reads a little ahead (Classic's longest pieces: 0.26 s) */
         add_range(&r, &n, &cap, s0 - 0.05, s0 + len + grain + 0.05, dur);
     }
     n = merge_ranges(r, n, 0.5);

@@ -2,7 +2,7 @@
  *   source read (looping, cubic interpolation) -> time-stretch / pitch -> vibrato -> level, fades, crossfades.
  * Pitch handling follows the project:
  *   method None      : pitch follows the playback rate (plain resampling)
- *   method Classic   : granular overlap-add, grain size from the Classic mode (A01..A19)
+ *   method Classic   : pieces of a fixed length spliced as VEGAS does, then resampled; length from the Classic mode (A01..A19)
  *   method élastique : WSOLA (grains aligned by cross-correlation) - an approximation of zplane élastique
  *   Pitch Shift FX   : "resample" multiplies speed and pitch; "preserve duration" shifts pitch only (Classic). */
 #ifndef MIXER_H

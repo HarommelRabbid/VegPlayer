@@ -177,7 +177,12 @@ Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
     0.5x 2/4 -> 0/4); and where two overlapping grains don't fully line up, the mix is lifted by what their partial
     cancellation loses (their measured correlation), so the level stops dipping once per grain (the hollow, phasey
     sound; level spread on noise 11 % -> 4 %, slowed down and pitched alike).
-  - *Classic*: granular overlap-add with a grain size per Classic mode (A01–A19) and a narrower alignment search.
+    Attacks are played when they are due, within 0.2 ms (VEGAS's élastique: within a few ms).
+  - *Classic*: as VEGAS does it, measured on its render of a test sound (mode A03, -12 to +12 semitones): pieces of 75 ms
+    of sound laid one after the other, each starting up to 15 ms later in the source than its nominal place, where it
+    continues the last one best, with a 15 ms crossfade; then resampled for the pitch. So clicks get lost pitched down and
+    doubled pitched up, as in VEGAS. The other modes use the same scheme with their own, unmeasured, lengths. Which place
+    exactly VEGAS picks within the 15 ms is matched only in part.
 - **Pitch Shift plug-in**: *resample* (speed and pitch change together) and *Classic* (preserve duration), in the plug-in's
   own mode. If the event itself is stretched or pitched too, one pass does both with the event's method.
 - **Vibrato plug-in** (Sony Vibrato): the pitch curve drawn in the plug-in (its points, linear in semitones, times
@@ -198,7 +203,7 @@ The format is reverse-engineered; these offsets came from comparing three Sparta
 | Media pool | `b28f2d5d`: id @0x3c, UTF-16 path @0x60 (full paths, so `Vidéo` folders survive) | solid |
 | Event | `168d206a`: start/length @0x10/0x18 (100 ns), rate @0x28, kind @0x47, level @0x6c, audio fades @0x88/0x90 | level and fades inferred |
 | Take | `168d206d`: in-point @0x10, media id @0x24, name @0x2a | solid |
-| Audio stretch/pitch | `d54ad82a`: method @0x08 (0 Classic, 8 élastique), Classic attribute @0x0c (2 = A03), élastique attribute @0x10 (0 Pro, 1 Efficient), semitones (double) @0x14 | solid for Classic and élastique; None's number not seen yet: an event that isn't stretched or pitched may be None where 0 is read |
+| Audio stretch/pitch | `d54ad82a`: method @0x08 (0 Classic, 8 élastique, 12 None), Classic attribute @0x0c (2 = A03), élastique attribute @0x10 (0 Pro, 1 Efficient), semitones (double) @0x14 | 12 = None (its semitones are stored but not applied); all three checked in VEGAS 17 |
 | Pitch Shift plug-in | in `b66a95ce`: semitones, cents, ratio (double) | values solid; *preserve duration* flag position **guessed** |
 | Vibrato plug-in | Sony Vibrato `d6802ba0`: i32 params: output gain (centi-dB), semitones x 100, modulation frequency (mHz), blend graph edges, point count, then (position ‰, height %) pairs; only `count` points are used, the pitch is 0 past the last one | checked against VEGAS renders of all system presets; output gain's unit assumed |
 | OFX effects | `1af0e4e6` with the OFX wrapper GUID: named parameters | solid for HSL Adjust, Cookie Cutter, Color Corrector (Secondary) (fitted to renders of their presets) |

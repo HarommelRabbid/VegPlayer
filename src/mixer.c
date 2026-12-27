@@ -36,7 +36,7 @@ double event_audio_speed(const VegEvent *e)
 
 typedef struct {
     int used, ev, track;
-    int mode;                /* 0 resample, 1 Classic granular, 2 WSOLA */
+    int mode;                /* 0 resample, 1 Classic (spliced pieces), 2 WSOLA */
     double S, P;             /* source speed and pitch factor (1 = normal) */
     double ksrc;             /* source frames per output frame */
     double src0;             /* source frame at event time 0 */
@@ -51,12 +51,16 @@ typedef struct {
     int L, H;
     const float *win;
     double gp[2]; int64_t gk[2];
+    /* Classic (see classic_pos): piece length, crossfade and search range in frames of the source's timeline at OUT_RATE,
+     * and how far into the piece the next output frame is */
+    double cH, cX, cD, cu;
     int64_t gki; int goff;   /* grain of the next output frame and the offset in it (no division per sample) */
     /* fixed-point read cursors of the two overlapping grains (0 = older, at offset goff + H; 1 = newer, at goff):
      * integer frame + 32-bit fraction, advanced by addition; each caches the segment it reads */
     struct { int32_t i; uint32_t f; int32_t lo, hi, cs; const int16_t *cp; } cur[2];
     int cur_ok;
     int sharp, sharp_next;   /* this / the next grain switch is a transient: a short crossfade, the attack plays once */
+    int sharp_at, sharp_at_next;   /* when in the hop that switch happens, output frames */
     float rho, rho_next;     /* how alike the two overlapping grains are (normalised correlation at the join, 0..1) */
     double onset;            /* source frame of the last attack placed (later grains must start after it), or -1e18 */
     int64_t fz_in, fz_out;   /* output frames before fz_in / from fz_out on are inside a fade */
@@ -216,17 +220,18 @@ static float g_scr[SCR_LEN], g_ref[SCR_LEN];   /* search window / reference (onl
 
 /* WSOLA: start of grain k near its nominal position, chosen so its first half continues grain k-1 best.
  * Also looks for an attack (a sudden energy jump) where grain k starts: then the grain is placed so the attack falls
- * just after its start and the switch to it is short (v->sharp_next), so the attack is heard once, not smeared. */
+ * just after the switch to it, which is short and happens when the attack is due (v->sharp_next, sharp_at_next): the
+ * attack is heard once, on time, not smeared. */
 static double grain_aligned(Voice *v, int64_t k, double prev_pos)
 {
-    /* Classic gets a much narrower search than the élastique approximation: it keeps some of Classic's flutter */
     double nom = grain_nominal(v, k);
     double p = v->ksrc * v->P;
     double nat = prev_pos + v->H * p;
     const int DEC = 16;
-    int D = (int)(WSOLA_SEARCH * v->ksrc * (v->mode == 2 ? 1.0 : 0.3)) + 1;
+    int D = (int)(WSOLA_SEARCH * v->ksrc) + 1;
     int npts = v->H / DEC;
     v->sharp_next = 0;
+    v->sharp_at_next = 0;
     v->rho_next = 1.0f;
     if (npts > 256) npts = 256;
     if (npts < 2) return nom;
@@ -266,11 +271,14 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
                 int q = 0;
                 while (q < B && fabsf(g_scr[s0 + q]) < 0.5f * pk) q++;   /* where it starts within the block */
                 int onset = lo + s0 + q;
-                double start = (double)onset - 48.0 * p;    /* the attack 48 output frames into its grain */
-                if (start < nom + hop) {                    /* this grain hosts it */
+                if ((double)onset - 48.0 * p < nom + hop) { /* this grain hosts it */
+                    /* when it is due, in output frames from the grain's start: until just before, the last grain goes on
+                     * alone (it ends before the attack, see the fence), so the attack is heard at its own time */
+                    double due = ((double)onset - nom) / (v->ksrc * v->S) - 48.0;
+                    v->sharp_at_next = due < 0 ? 0 : due > v->H - 48 ? v->H - 48 : (int)due;
                     v->sharp_next = 1;
                     v->onset = onset;
-                    return start;
+                    return (double)onset - (48.0 + v->sharp_at_next) * p;
                 }
                 fence_lim = (double)onset - 32.0 * p - rd;  /* a later grain hosts it: end before it */
                 break;
@@ -352,9 +360,51 @@ static double grain_aligned(Voice *v, int64_t k, double prev_pos)
     return (double)(base + D + 8) + bestd + frac + (nat - nb);
 }
 
+/* ---- Classic, as VEGAS does it (measured on its render of a test sound at -12..+12 semitones, mode A03): the sound is
+ * first stretched at its own pitch, by laying pieces of a fixed length one after the other, then read faster or slower for
+ * the pitch. So a piece lasts 1 / P as long in the output. Each starts 0..cD after its nominal place in the source, where
+ * it correlates best with how the last piece goes on (a plain dot product over about 4 ms), and fades in over cX.
+ * Attacks get no special care: slowed ones may be skipped and sped-up ones doubled, as in VEGAS. */
+#define CL_MATCH 200
+static double classic_nominal(const Voice *v, int64_t k) { return v->src0 + (double)k * v->cH / v->P * v->S * v->ksrc; }
+
+static double classic_pos(Voice *v, int64_t k, double prev)
+{
+    double nom = classic_nominal(v, k), nat = prev + v->cH * v->ksrc;
+    int W = (int)(CL_MATCH * v->ksrc + 0.5), D = (int)(v->cD * v->ksrc);
+    if (k <= 0) return nom;   /* the first piece starts where the event does */
+    if (W + D > SCR_LEN) D = SCR_LEN - W;
+    if (W < 8 || D < 1) return nom;
+    mono_window(v, ifloor(nat), W, g_ref);
+    mono_window(v, ifloor(nom), W + D, g_scr);
+    /* every 4th place scored on every 4th frame, then the places around the best on all of them */
+    int best = 0;
+    float bc = 0;
+    for (int d = 0; d < D; d += 4) {
+        float c = 0;
+        for (int j = 0; j < W; j += 4) c += g_scr[d + j] * g_ref[j];
+        if (c > bc) { bc = c; best = d; }
+    }
+    if (bc <= 0) return nom;
+    int lo = best > 3 ? best - 3 : 0, hi = best + 3 < D ? best + 3 : D - 1;
+    bc = -1e30f;
+    for (int d = lo; d <= hi; d++) {
+        float c = 0;
+        for (int j = 0; j < W; j++) c += g_scr[d + j] * g_ref[j];
+        if (c > bc) { bc = c; best = d; }
+    }
+    return nom + best;
+}
+
 static void grain_prepare(Voice *v, int64_t k)
 {
     if (v->gk[1] == k) return;
+    if (v->mode == 1) {
+        if (v->gk[1] == k - 1) { v->gp[0] = v->gp[1]; v->gp[1] = classic_pos(v, k, v->gp[0]); }
+        else { v->gp[0] = classic_nominal(v, k - 1); v->gp[1] = classic_nominal(v, k); }
+        v->gk[0] = k - 1; v->gk[1] = k;
+        return;
+    }
     if (v->gk[1] == k - 1) {
         v->gp[0] = v->gp[1]; v->gk[0] = v->gk[1];
         v->gp[1] = grain_aligned(v, k, v->gp[0]);
@@ -471,6 +521,8 @@ double event_vibrato_reach(const VegEvent *e, const VegTrack *t)
     return m;
 }
 
+/* milliseconds per Classic mode A01..A19; a piece is 1.25 times as long, its crossfade and search range 1/4 (75, 15 and
+ * 15 ms measured for A03; the other modes' numbers aren't measured) */
 static const int CLASSIC_MS[19] = { 80, 70, 60, 50, 40, 100, 120, 150, 30, 25, 20, 90, 110, 130, 35, 45, 55, 65, 75 };
 
 static void voice_setup(Voice *v, int ei, double t0)
@@ -520,9 +572,11 @@ static void voice_setup(Voice *v, int ei, double t0)
     else if (v->mode == 1) {
         int a = by_fx ? fxmode : method == VEG_STRETCH_CLASSIC ? e->stretch_attr : 4;
         int ms = CLASSIC_MS[(a < 0 ? 0 : a) % 19];
-        v->L = (OUT_RATE * ms / 1000) & ~1;
+        v->cX = v->cD = OUT_RATE * ms * 0.25 / 1000;
+        v->cH = v->cX * 5;
+        v->gk[0] = v->gk[1] = INT64_MIN / 4;
     }
-    if (v->mode) { v->H = v->L / 2; v->win = hann(v->L); v->gk[0] = v->gk[1] = INT64_MIN / 4; }
+    if (v->mode == 2) { v->H = v->L / 2; v->win = hann(v->L); v->gk[0] = v->gk[1] = INT64_MIN / 4; }
     v->src0 = e->offset * e->rate * v->ac->rate;
     v->len = e->length;
     v->len_n = (int64_t)llround(e->length * OUT_RATE);
@@ -542,7 +596,11 @@ static void voice_setup(Voice *v, int ei, double t0)
         v->rpos = v->src0 + (c * v->vcyc + part) / v->vfreq * OUT_RATE * v->ksrc * v->S;
         v->vph = fr;
     } else v->rpos = v->src0 + (double)v->n * v->ksrc * v->S;
-    if (v->mode) {
+    if (v->mode == 1) {
+        double u = (double)v->n * v->P, k = floor(u / v->cH);
+        v->gki = (int64_t)k;
+        v->cu = u - k * v->cH;
+    } else if (v->mode) {
         v->gki = v->n >= 0 ? v->n / v->H : -((-v->n + v->H - 1) / v->H);   /* once per voice */
         v->goff = (int)(v->n - v->gki * v->H);
     }
@@ -600,15 +658,18 @@ static void voice_render(Voice *v, float *out, int from, int to)
                 gsf = (uint32_t)((st - gsi) * 4294967296.0);
                 aa = st >= 1.2 ? (int64_t)(st * AA_K * 4294967296.0) : 0;
             }
-            if (v->goff >= v->H) { v->goff -= v->H; v->gki++; }
+            if (v->mode == 1) {
+                while (v->cu >= v->cH) { v->cu -= v->cH; v->gki++; }
+            } else if (v->goff >= v->H) { v->goff -= v->H; v->gki++; }
             if (v->gk[1] != v->gki) {
                 int cont = v->cur_ok && v->gk[1] == v->gki - 1;
                 grain_prepare(v, v->gki);
                 /* the newer grain becomes the older one: its cursor is already where that one reads (offset H) */
                 if (cont) v->cur[0] = v->cur[1];
-                else cursor_set(v, 0, v->gp[0] + (v->goff + v->H) * gstep);
-                cursor_set(v, 1, v->gp[1] + v->goff * gstep);
+                else cursor_set(v, 0, v->gp[0] + (v->mode == 1 ? (v->cu + v->cH) * v->ksrc : (v->goff + v->H) * gstep));
+                cursor_set(v, 1, v->gp[1] + (v->mode == 1 ? v->cu * v->ksrc : v->goff * gstep));
                 v->sharp = cont ? v->sharp_next : 0;
+                v->sharp_at = v->sharp_at_next;
                 v->rho = cont ? v->rho_next : 1.0f;
                 v->cur_ok = 1;
             }
@@ -616,7 +677,8 @@ static void voice_render(Voice *v, float *out, int from, int to)
              * at a transient: a short crossfade to grain k, then grain k alone */
             int i1 = v->goff, i0 = i1 + v->H;
             float w1, w0, sl, sr;
-            if (v->sharp) { w1 = i1 < XF ? (float)i1 * (1.0f / XF) : 1.0f; w0 = 1.0f - w1; }
+            if (v->mode == 1) { w1 = v->cu < v->cX && v->gki > 0 ? (float)(v->cu / v->cX) : 1.0f; w0 = 1.0f - w1; }
+            else if (v->sharp) { int q = i1 - v->sharp_at; w1 = q <= 0 ? 0.0f : q < XF ? (float)q * (1.0f / XF) : 1.0f; w0 = 1.0f - w1; }
             else {
                 w1 = v->win ? v->win[i1] : 0.5f; w0 = v->win ? v->win[i0] : 0.5f;
                 /* grains that don't fully line up partly cancel in the overlap: the level dips once a grain, the
@@ -637,6 +699,7 @@ static void voice_render(Voice *v, float *out, int from, int to)
             cursor_step(v, 0, gsi, gsf);
             cursor_step(v, 1, gsi, gsf);
             v->goff++;
+            v->cu += v->P;
         }
         float g = v->level * tvol;
         if (v->n < v->fz_in || v->n >= v->fz_out) {
