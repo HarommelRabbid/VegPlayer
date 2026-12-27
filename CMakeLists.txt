@@ -25,6 +25,8 @@ add_executable(${PROJECT_NAME}
   src/util.c
   src/veg.c
   src/mp4.c
+  src/avi.c
+  src/swvideo.c
   src/gpu.c
   src/scale.c
   src/sharptext.c

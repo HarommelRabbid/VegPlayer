@@ -59,12 +59,13 @@ static int g_m4v_inited;
 
 /* the MPEG-4 library set-up: the public sceVideodecInitLibrary refuses type 0x1002 (0x80620802), the Internal one
  * takes it */
-int sceVideodecInitLibraryInternal(uint32_t type, const void *init);
+/* (bound by symbol name: newer vita-headers declare it for AVC's struct only) */
+int videodec_init_internal(uint32_t type, const void *init) __asm__("sceVideodecInitLibraryInternal");
 
 static void m4v_lib_init(int w, int h)
 {
     uint32_t v[8] = { 0x14, (uint32_t)ALIGN16(w), (uint32_t)ALIGN16(h), 2, 1 };
-    int r = sceVideodecInitLibraryInternal(TYPE_M4V, v);
+    int r = videodec_init_internal(TYPE_M4V, v);
     if (r < 0) LOG("vdec: MPEG-4 library set-up (%ux%u) failed: 0x%08X", (unsigned)v[1], (unsigned)v[2], (unsigned)r);
     if (r >= 0) g_m4v_inited = 1;
 }
@@ -203,6 +204,7 @@ typedef struct {
     uint8_t *scratch;
     int src_w, src_h;
     int produced;
+    int by_order;                   /* the indices are only an order (H.264 in AVI): pictures take them as they come */
 } Ctx;
 
 static void pending_add(Ctx *c, int k)
@@ -215,7 +217,7 @@ static void got_picture(Ctx *c, Dec *d, const SceAvcdecPicture *pic)
 {
     int k = -1, at = -1;
     uint32_t pts = pic->info.pts.lower;
-    if (d->codec != &M4V)   /* MPEG-4's info block isn't AVC's: its pictures are taken in display order (below) */
+    if (d->codec != &M4V && !c->by_order)   /* MPEG-4's info block isn't AVC's: its pictures are taken in display order (below) */
         for (int i = 0; i < c->npending; i++) if ((uint32_t)c->pending[i] == pts && pic->info.pts.upper == 0) { at = i; break; }
     if (at < 0) {   /* no usable PTS: pictures leave in display order, so it's the smallest pending index */
         for (int i = 0; i < c->npending; i++) if (at < 0 || c->pending[i] < c->pending[at]) at = i;
@@ -312,6 +314,7 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
         LOG("vdec: H.264 %dx%d colours: %s, %s range (stream: matrix %d, full range %d)", w, h, m709 ? "BT.709" : "BT.601",
             full ? "full" : "TV", t->matrix, t->full_range);
     }
+    c.by_order = t->decode_order;
     c.vc = vc; c.need = need; c.pending = pend; c.src_w = w; c.src_h = h;
 
     int total_need = 0;
@@ -338,10 +341,14 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
             int len;
             if (codec == &M4V) {   /* elementary stream as is; the VOS/VOL headers (esds) before each keyframe */
                 uint32_t hl = t->s[pos].sync && t->dsi_len > 0 ? (uint32_t)t->dsi_len : 0;
+                if (t->s[pos].size > 4 && !raw[0] && !raw[1] && raw[2] == 1 && (raw[3] == 0xB0 || raw[3] < 0x30)) hl = 0;   /* has them */
                 if (hl + t->s[pos].size > (2u << 20)) { pos++; continue; }
                 if (hl) memcpy(es, t->dsi, hl);
                 memcpy(es + hl, raw, t->s[pos].size);
                 len = (int)(hl + t->s[pos].size);
+            } else if (!t->nal_len) {   /* AVI: a byte stream already */
+                len = (int)t->s[pos].size;
+                memcpy(es, raw, (size_t)len);
             } else len = mp4_avcc_to_annexb(t, raw, t->s[pos].size, es, 2u << 20, t->s[pos].sync);
             if (len <= 0) { pos++; continue; }
             SceAvcdecAu au;

@@ -75,10 +75,14 @@ Log: `ux0:data/vegplayer/log.txt`.
 |---|---|---|
 | Video | H.264 in MP4 / MOV / M4V (up to 1920×1088) | **hardware** (`sceAvcdec`) |
 | | MPEG-4 Part 2 (`mp4v`, e.g. PSP videos) in MP4 / MOV / M4V | **hardware** (`sceM4vdec`, undocumented: type 0x1002, library via `sceVideodecInitLibraryInternal`; worked out from the kernel side) |
+| | AVI (also OpenDML, over 1 GB, and files without an index): Xvid / DivX 4 and later, packed B-frames included | **hardware** (`sceM4vdec`) |
+| | AVI: H.264 (x264vfw) | **hardware** (`sceAvcdec`) |
+| | AVI: Motion JPEG (interlaced too), uncompressed RGB (8/16/24/32-bit), YUY2, UYVY, I420, YV12, NV12 | on the CPU while the project loads (`swvideo.c`, libjpeg-turbo) |
 | Pictures | PNG, JPEG, BMP, GIF (first frame), TGA, PSD, PNM, HDR | stb_image |
 | Audio | AT9 (`.at9`, RIFF) | **hardware** (`SceAtrac`) |
 | | AAC in MP4 / M4A | **hardware** (`sceAudiodec`) |
 | | uncompressed PCM in MP4 / MOV (`ipcm`, `fpcm`, `sowt`, `twos`, `lpcm`, `in24`, `in32`, `fl32`, `fl64`, `raw`) | in code |
+| | AVI sound: PCM, MP3, MS / IMA ADPCM; the same in WAV | MP3 **hardware**, the rest in code |
 | | MP3 | **hardware** (`sceAudiodec`); Layer I/II streams fall back to dr_mp3 |
 | | WAV (8/16/24/32-bit PCM, float), Ogg Vorbis | in code (stb_vorbis) |
 | | AT3 / AT3plus (`.at3` RIFF, `.oma`/`.aa3` unencrypted) | **hardware** (`SceAudiocodec`) — see below |

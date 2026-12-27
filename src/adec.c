@@ -2,7 +2,8 @@
  *   AT9            hardware (SceAtrac -> SceAudiodec AT9)
  *   MP3            hardware (SceAudiodec MP3); dr_mp3 only if the hardware refuses a stream (e.g. Layer I/II)
  *   AAC (MP4/M4A)  hardware (SceAudiodec AAC), raw access units, ADTS as a fallback
- *   WAV            PCM 8/16/24/32-bit, float
+ *   WAV            PCM 8/16/24/32-bit, float; MS / IMA ADPCM; MP3
+ *   AVI            PCM, MP3, MS / IMA ADPCM
  *   OGG Vorbis     stb_vorbis
  *   AT3 / AT3plus  hardware (SceAudiocodec; header and stub from DolceSDK in third_party/sce): .at3 (RIFF), .oma/.aa3
  * Everything is kept as 16-bit stereo at the source rate; only the time ranges the project uses are stored. */
@@ -30,7 +31,7 @@
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "../third_party/stb_vorbis.c"
 
-enum { AF_WAV = 1, AF_AT9, AF_AT3, AF_MP3, AF_OGG, AF_AAC, AF_MP4PCM };
+enum { AF_WAV = 1, AF_AT9, AF_AT3, AF_MP3, AF_OGG, AF_AAC, AF_MP4PCM, AF_ADPCM };
 
 struct AudioSrc {
     int fmt;
@@ -50,6 +51,7 @@ struct AudioSrc {
     uint32_t at3_param;          /* ATRAC3: sceAudiocodecGetAt3Config() */
     uint8_t atx_p1, atx_p2;      /* ATRAC3plus: the two codec parameter bytes */
     int64_t skip;                /* encoder delay to drop (frames) */
+    int ima;                     /* AF_ADPCM (blocks of `block` bytes from data_off in buf): 1 = IMA, 0 = Microsoft */
 };
 
 /* ------------------------------------------------------------------ PCM sink */
@@ -223,6 +225,17 @@ static int mp3_probe(AudioSrc *a)
 
 /* ------------------------------------------------------------------ open */
 
+/* ADPCM in a->buf: 4 bits a sample, in blocks that each start afresh */
+static int adpcm_spb(const AudioSrc *a) { return a->ima ? (a->block - 4 * a->ch) * 2 / a->ch + 1 : (a->block - 7 * a->ch) * 2 / a->ch + 2; }
+
+static int adpcm_setup(AudioSrc *a, int ima, char *err, size_t errlen)
+{
+    a->ima = ima; a->fmt = AF_ADPCM; a->data_off = 0;
+    if (a->ch < 1 || a->ch > 2 || a->block <= 7 * a->ch || a->block > 65536) { snprintf(err, errlen, "unsupported ADPCM layout (%d ch, block %d)", a->ch, a->block); return -1; }
+    a->total = (int64_t)(a->len / (size_t)a->block) * adpcm_spb(a);
+    return 0;
+}
+
 static int wav_probe(AudioSrc *a, char *err, size_t errlen)
 {
     uint8_t h[12];
@@ -254,6 +267,14 @@ static int wav_probe(AudioSrc *a, char *err, size_t errlen)
         tag = le16(fmt + 24);
     }
     if (tag == 0x0270) { a->fmt = AF_AT3; return 0; }
+    if (tag == 2 || tag == 0x11 || tag == 0x55) {   /* ADPCM or MP3 in a WAV: the data goes to memory */
+        if (fseek(a->f, 0, SEEK_END) == 0) { int64_t e = ftell(a->f) - a->data_off; if (a->data_len > e) a->data_len = e; }
+        if (a->data_len <= 0 || !(a->buf = malloc((size_t)a->data_len)) || fseek(a->f, (long)a->data_off, SEEK_SET) ||
+            fread(a->buf, 1, (size_t)a->data_len, a->f) != (size_t)a->data_len) { snprintf(err, errlen, "can't read the WAV data"); return -1; }
+        a->len = (size_t)a->data_len;
+        if (tag == 0x55) { a->fmt = AF_MP3; if (mp3_probe(a) < 0) { snprintf(err, errlen, "bad MP3 data in the WAV"); return -1; } return 0; }
+        return adpcm_setup(a, tag == 0x11, err, errlen);
+    }
     if (tag != 1 && tag != 3) { snprintf(err, errlen, "WAV format 0x%04X isn't supported", tag); return -1; }
     a->is_float = tag == 3;
     if (a->ch < 1 || a->ch > 8 || !a->block || (a->is_float ? (a->bits != 32 && a->bits != 64) : (a->bits != 8 && a->bits != 16 && a->bits != 24 && a->bits != 32))) {
@@ -374,6 +395,27 @@ int adec_open(const char *path, AudioSrc **out, char *err, size_t errlen)
                 q += 8 + sz + (sz & 1);
             }
         }
+    } else if (got >= 12 && !memcmp(m, "RIFF", 4) && !memcmp(m + 8, "AVI ", 4)) {
+        fclose(f); f = NULL;
+        if (mp4_open(&a->mp4, path) < 0) { snprintf(err, errlen, "%s", a->mp4.err); goto fail; }
+        a->mp4_open = 1;
+        Mp4Track *t = &a->mp4.audio;
+        if (!t->present) { snprintf(err, errlen, "%s", a->mp4.err[0] ? a->mp4.err : "the file has no audio track"); goto fail; }
+        a->rate = t->sample_rate; a->ch = t->channels;
+        a->block = t->block;
+        if (t->pcm_bpf) { a->ch = a->ch > 2 ? 2 : a->ch; a->total = t->duration; a->fmt = AF_MP4PCM; }
+        else {   /* MP3 or ADPCM: its chunks in one piece */
+            for (uint32_t i = 0; i < t->n; i++) a->len += t->s[i].size;
+            a->buf = malloc(a->len + 16);
+            if (!a->buf) { snprintf(err, errlen, "out of memory"); goto fail; }
+            size_t q = 0;
+            for (uint32_t i = 0; i < t->n; i++) if (mp4_read_sample(&a->mp4, t, i, a->buf + q) == 0) q += t->s[i].size;
+            a->len = q;
+            if (t->codec == 0x6D703320u) {   /* 'mp3 ' */
+                if (mp3_probe(a) < 0) { snprintf(err, errlen, "bad MP3 sound in the AVI"); goto fail; }
+                a->fmt = AF_MP3;
+            } else if (adpcm_setup(a, t->codec == 0x6164696Du, err, errlen) < 0) goto fail;   /* 'adim' */
+        }
     } else if ((got >= 3 && !memcmp(m, "ea3", 3)) || (got >= 3 && !memcmp(m, "EA3", 3))) {
         fclose(f); f = NULL;
         a->buf = file_read_all(path, &a->len, 0);
@@ -432,6 +474,7 @@ const char *adec_codec_name(AudioSrc *a)
     case AF_OGG: return "Ogg Vorbis";
     case AF_AAC: return "AAC (hardware)";
     case AF_MP4PCM: return "PCM";
+    case AF_ADPCM: return a->ima ? "IMA ADPCM" : "MS ADPCM";
     case AF_AT3: return a->atx ? "AT3plus (hardware)" : "AT3 (hardware)";
     default: return "?";
     }
@@ -485,6 +528,69 @@ static int dec_wav(AudioSrc *a, Sink *s, volatile float *prog, volatile int *can
         if (prog) *prog = (float)s->pos / (float)(s->end ? s->end : 1);
     }
     free(raw); free(pcm);
+    return 0;
+}
+
+static int adpcm_block(const AudioSrc *a, const uint8_t *p, int16_t *o)
+{
+    int ch = a->ch, spb = adpcm_spb(a);
+    if (a->ima) {
+        static const int16_t STEP[89] = { 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+            73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+            876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+            6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+        static const int8_t ADJ[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+        for (int c = 0; c < ch; c++) {
+            int v = (int16_t)le16(p + 4 * c), ix = p[4 * c + 2];
+            if (ix > 88) ix = 88;
+            o[c] = (int16_t)v;
+            for (int k = 1; k < spb; k++) {
+                int q = k - 1;   /* 8 samples (4 bytes) of each channel in turn, low half first */
+                const uint8_t *b = p + 4 * ch + q / 8 * 4 * ch + 4 * c + (q & 7) / 2;
+                if (b >= p + a->block) { o[k * ch + c] = (int16_t)v; continue; }
+                int n = q & 1 ? *b >> 4 : *b & 15, st = STEP[ix], d = st >> 3;
+                if (n & 4) d += st;
+                if (n & 2) d += st >> 1;
+                if (n & 1) d += st >> 2;
+                v += n & 8 ? -d : d;
+                v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+                ix += ADJ[n & 7];
+                ix = ix < 0 ? 0 : ix > 88 ? 88 : ix;
+                o[k * ch + c] = (int16_t)v;
+            }
+        }
+        return spb;
+    }
+    static const int C1[7] = { 256, 512, 0, 192, 240, 460, 392 }, C2[7] = { 0, -256, 0, 64, 0, -208, -232 };
+    static const int AD[16] = { 230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230 };
+    int pi[2], dl[2], s1[2], s2[2];
+    for (int c = 0; c < ch; c++) {
+        pi[c] = p[c] > 6 ? 0 : p[c];
+        dl[c] = (int16_t)le16(p + ch + 2 * c); s1[c] = (int16_t)le16(p + 3 * ch + 2 * c); s2[c] = (int16_t)le16(p + 5 * ch + 2 * c);
+        o[c] = (int16_t)s2[c]; o[ch + c] = (int16_t)s1[c];
+    }
+    const uint8_t *b = p + 7 * ch;
+    for (int k = 0; k < (spb - 2) * ch; k++) {
+        int c = ch == 2 ? k & 1 : 0, n = k & 1 ? b[k / 2] & 15 : b[k / 2] >> 4;
+        int v = ((s1[c] * C1[pi[c]] + s2[c] * C2[pi[c]]) >> 8) + (n & 8 ? n - 16 : n) * dl[c];
+        v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+        s2[c] = s1[c]; s1[c] = v;
+        dl[c] = (int)((int64_t)AD[n] * dl[c] >> 8);
+        if (dl[c] < 16) dl[c] = 16;
+        o[2 * ch + k] = (int16_t)v;
+    }
+    return spb;
+}
+
+static int dec_adpcm(AudioSrc *a, Sink *s, volatile float *prog, volatile int *cancel)
+{
+    int16_t *o = malloc((size_t)adpcm_spb(a) * (size_t)a->ch * 2 + 64);
+    if (!o) return -1;
+    for (size_t q = 0; q + (size_t)a->block <= a->len && !sink_done(s) && !*cancel; q += (size_t)a->block) {
+        sink_put(s, o, adpcm_block(a, a->buf + q, o), a->ch);
+        if (prog) *prog = (float)s->pos / (float)(s->end ? s->end : 1);
+    }
+    free(o);
     return 0;
 }
 
@@ -873,6 +979,7 @@ int adec_decode(AudioSrc *a, AudioCache *ac, const int64_t (*ranges)[2], int nr,
     case AF_OGG: r = dec_ogg(a, &s, prog, cancel); break;
     case AF_AT9: mutex_lock(&g_at9_mtx); r = dec_at9(a, &s, prog, cancel, err, errlen); mutex_unlock(&g_at9_mtx); break;
     case AF_AAC: r = dec_aac(a, &s, prog, cancel, err, errlen); break;
+    case AF_ADPCM: r = dec_adpcm(a, &s, prog, cancel); break;
     case AF_MP4PCM: r = dec_mp4pcm(a, &s, prog, cancel, err, errlen); break;
     case AF_AT3: mutex_lock(&g_at9_mtx); r = dec_at3(a, &s, prog, cancel, err, errlen); mutex_unlock(&g_at9_mtx); break;
     case AF_MP3:

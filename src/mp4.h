@@ -38,6 +38,11 @@ typedef struct {
      * s[i].size bytes at s[i].offset, s[i].dts = first frame of the chunk */
     int pcm_bits, pcm_le, pcm_float, pcm_unsigned;
     int pcm_bpf;               /* bytes per frame (all channels); 0 = not PCM */
+    /* AVI (avi.c) */
+    uint32_t sample_step;      /* one video frame's time in timescale units */
+    int decode_order;          /* cts isn't known: H.264 pictures are taken in the order the decoder shows them */
+    int raw_bits, top_down, raw_565;   /* uncompressed RGB: bits per pixel, first row on top, 5-6-5 */
+    int block;                 /* audio block size (ADPCM) */
 } Mp4Track;
 
 typedef struct Mp4File {
@@ -48,7 +53,8 @@ typedef struct Mp4File {
     char err[160];
 } Mp4File;
 
-int mp4_open(Mp4File *m, const char *path);   /* 0 on success */
+int mp4_open(Mp4File *m, const char *path);   /* 0 on success; AVI files too */
+int avi_open(Mp4File *m);                     /* avi.c, called by mp4_open once it sees one */
 void mp4_close(Mp4File *m);
 int mp4_seek(Mp4File *m, uint64_t off);       /* position m->f (PCM chunks are read straight from the file) */
 /* read sample i of track t into buf (must hold s[i].size bytes) */
@@ -62,5 +68,9 @@ void mp4_adts_header(const Mp4Track *t, uint32_t len, uint8_t hdr[7]);
 int h264_sps_max_refs(const uint8_t *nal, int len);
 /* the same, also the VUI's video_full_range_flag and matrix_coefficients (-1 when absent) */
 int h264_sps_parse(const uint8_t *nal, int len, int *full_range, int *matrix);
+
+/* swvideo.c: does the CPU decode this track (Motion JPEG, uncompressed), and its codec's name */
+int swvideo_handles(const Mp4Track *t);
+const char *swvideo_name(const Mp4Track *t);
 
 #endif

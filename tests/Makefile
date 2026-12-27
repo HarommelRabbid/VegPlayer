@@ -8,7 +8,7 @@ all: vegdump mp4test mixtest mixbench reverbtest pipetest stretchq
 
 vegdump: vegdump.c ../src/veg.c
 	$(CC) $(CFLAGS) $^ -lm -o $@
-mp4test: mp4test.c ../src/mp4.c
+mp4test: mp4test.c ../src/mp4.c ../src/avi.c
 	$(CC) $(CFLAGS) $^ -o $@
 mixtest: mixtest.c ../src/mixer.c
 	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lm -o $@
@@ -24,3 +24,6 @@ clean:
 
 stretchq: stretchq.c ../src/mixer.c
 	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lm -o $@
+
+avitest: avitest.c ../src/avi.c ../src/mp4.c ../src/swvideo.c ../src/scale.c
+	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -ljpeg -lm -o $@

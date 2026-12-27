@@ -76,6 +76,10 @@ void vdec_global_term(void);
 struct Mp4File;
 int vdec_fill_cache(struct Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile float *progress, volatile int *cancel, char *err, size_t errlen);
 
+/* video decoded on the CPU, every frame on its own (swvideo.c): Motion JPEG, uncompressed */
+struct Mp4File;
+int swvideo_fill_cache(struct Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile float *progress, volatile int *cancel, char *err, size_t errlen);
+
 /* audio: decode into PCM segments covering `ranges` (source frames, sorted, disjoint) */
 typedef struct AudioSrc AudioSrc;
 void adec_global_init(void);

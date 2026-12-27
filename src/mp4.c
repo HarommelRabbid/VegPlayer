@@ -49,7 +49,7 @@ static void trak_free(TrakTmp *t)
 typedef struct { const uint8_t *p; int len, pos; } Bits;
 static int getbit(Bits *b) { if (b->pos >= b->len * 8) return 0; int v = (b->p[b->pos >> 3] >> (7 - (b->pos & 7))) & 1; b->pos++; return v; }
 static uint32_t getbits(Bits *b, int n) { uint32_t v = 0; while (n--) v = v << 1 | (uint32_t)getbit(b); return v; }
-static uint32_t ue(Bits *b) { int z = 0; while (!getbit(b) && z < 32) z++; return z ? ((1u << z) - 1 + getbits(b, z)) : 0; }
+static uint32_t ue(Bits *b) { int z = 0; while (!getbit(b) && z < 32) z++; return z > 31 ? 0 : z ? ((1u << z) - 1 + getbits(b, z)) : 0; }
 static int32_t se(Bits *b) { uint32_t k = ue(b); return (k & 1) ? (int32_t)((k + 1) / 2) : -(int32_t)(k / 2); }
 
 int h264_sps_parse(const uint8_t *nal, int len, int *full_range, int *matrix)
@@ -568,6 +568,13 @@ int mp4_open(Mp4File *m, const char *path)
     if (!m->f) { snprintf(m->err, sizeof m->err, "can't open file"); return -1; }
     fseek(m->f, 0, SEEK_END);
     m->fsize = (uint64_t)ftell(m->f);
+    uint8_t sig[12] = { 0 };
+    fseek(m->f, 0, SEEK_SET);
+    if (fread(sig, 1, 12, m->f) == 12 && !memcmp(sig, "RIFF", 4) && !memcmp(sig + 8, "AVI ", 4)) {
+        if (avi_open(m) == 0) return 0;
+        mp4_close(m);
+        return -1;
+    }
     Box b;
     uint64_t off = 0;
     int found = 0;
