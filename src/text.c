@@ -312,7 +312,7 @@ static void mask_blit(Mask *M, const uint8_t *b, int bw, int bh, int pitch, int 
     }
 }
 
-typedef struct { FT_Face face; double em, asc, desc; int fake_bold, fake_ital, sys, thin; } Run;   /* thin: bold only in the spacing (outlined text: seen in VEGAS); em, asc, desc: pixels */
+typedef struct { FT_Face face; double em, asc, desc; int fake_bold, fake_ital, sys; } Run;   /* em, asc, desc: pixels */
 
 static void run_open(Run *r, const VegTextStyle *st, double em)
 {
@@ -347,9 +347,10 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
             double adv = g->linearHoriAdvance / 65536.0 + (r->fake_bold && c != '\n' ? r->em / 40 : 0);   /* as Windows spaces a made-up bold */
             if (M && g->format == FT_GLYPH_FORMAT_OUTLINE && g->outline.n_points > 0) {
                 FT_Outline *o = &g->outline;
-                if (r->fake_bold && !r->thin) {
+                if (r->fake_bold) {   /* checked on VEGAS output with Ink Free: strokes, height and spacing all grow by 1/40 em */
                     FT_Pos k = (FT_Pos)(r->em * 64 / 40);
                     FT_Outline_EmboldenXY(o, k, k);
+                    FT_Outline_Translate(o, 0, -k / 2);
                 }
                 if (r->fake_ital) { FT_Matrix sk = { 0x10000, 0x5700, 0, 0x10000 }; FT_Outline_Transform(o, &sk); }
                 double fx = floor(x), fy = floor(y);
@@ -381,7 +382,7 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
                 im.rect.width = (ScePvfU16)bw; im.rect.height = (ScePvfU16)bh; im.bytesPerLine = (ScePvfU16)bw;
                 im.buffer = b;
                 if (scePvfGetCharGlyphImage(f, (ScePvfCharCode)c, &im) >= 0)
-                    for (int k = 0, nk = r->fake_bold && !r->thin ? MAX(1, (int)(r->em / 40 + 0.5)) : 0; k <= nk; k++)
+                    for (int k = 0, nk = r->fake_bold ? MAX(1, (int)(r->em / 40 + 0.5)) : 0; k <= nk; k++)
                         mask_blit(M, b, bw, bh, bw, (int)floor(x) - 1 + ix + k, (int)floor(y) - 1 - iy);
                 free(b);
             }
@@ -520,7 +521,7 @@ int text_render(const VegText *t, uint8_t *px, int w, int h, int stride)
     Mask M = { calloc(sz, 1), w, h, w, h, 0, 0 }, O = { NULL, w, h, w, h, 0, 0 };
     int rc = -1;
     if (!ln || !M.m) goto done;
-    for (int i = 0; i < t->nst; i++) { run_open(&run[i], &t->st[i], t->st[i].pt * t->em * h); run[i].thin = t->outline && t->outline_em > 0; }
+    for (int i = 0; i < t->nst; i++) run_open(&run[i], &t->st[i], t->st[i].pt * t->em * h);
 
     /* lines: a line is as high as its largest letters; an empty one as its paragraph mark */
     double bw = 0, bh = 0;
