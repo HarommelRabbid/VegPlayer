@@ -234,12 +234,13 @@ static int special_pass(const VegVfx *v)
     case VFX_COOKIE: return PASS_COOKIE;
     case VFX_SPHERIZE: case VFX_PINCH: return PASS_RADIAL;
     case VFX_MIRROR: return PASS_MIRROR;
+    case VFX_TVSIM: return PASS_TV;
     }
     return -1;
 }
 
 /* passes whose shader applies a second matrix after the effect */
-static int pass_has_post(int pass) { return pass == PASS_LUT || pass == PASS_HSL || pass == PASS_THRESH || pass == PASS_SECCC; }
+static int pass_has_post(int pass) { return pass == PASS_LUT || pass == PASS_HSL || pass == PASS_THRESH || pass == PASS_SECCC || pass == PASS_TV; }
 
 /* tau: time in the event (event effects' keyframes), T: project time (track effects'). A special effect after another
  * one starts a new stage (with the shaders; without them, or past CHAIN_STAGES, the old rule: HSL Adjust folds into the
@@ -268,6 +269,7 @@ static void chain_build(const VegEvent *e, const VegTrack *t, double tau, double
                     placed = 1;
                 }
                 if (placed) {
+                    if (v->type == VFX_TVSIM) st[cur].sp.prm[8] = (float)(pass ? T : tau);   /* it moves by itself */
                     if (v->type == VFX_SEPIA) {   /* its desaturation goes before the lookup */
                         float f[12], r[12];
                         vfx_matrix(v, f);
@@ -469,6 +471,8 @@ static int smooth_blur(Scene *sc, GpuLayer *L, const VegVfx *v, const GpuImage *
     return 1;
 }
 
+static float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+
 /* the newer effects' shader parameters (gpu.c describes each pass); pw x ph: the picture's own pixels. All measured on
  * VEGAS renders of the effects' presets, with these exceptions: Swirl's centre offset (always 0 in the presets: taken as
  * -1..1 across the picture, y up) and the hue rotation direction of the Secondary Color Corrector (180 degrees in the
@@ -500,6 +504,25 @@ static void fx_params(const VegVfx *v, GpuLayer *L, int pw, int ph)
         f[0] = q[1]; f[1] = q[2]; f[2] = cosf(a); f[3] = -sinf(a);
         f[4] = ph > 0 ? (float)pw / (float)ph : 1.0f;
         for (int k = 0; k < 4; k++) f[8 + k] = q[3 + k];
+        break;
+    }
+    case VFX_TVSIM: {
+        /* speeds and sizes as measured: the band passes 3 x scan phasing times a second, the picture rolls 3.935 x
+         * (1 - vertical sync) times a second, the row noise has 12 steps down the picture and changes 15 times a second.
+         * Static wasn't in any test: a plain mix with noise. */
+        float z = fmaxf(q[0], 0.05f), T = q[8] > 0 ? q[8] : 0;
+        double k = (double)T * 15.0, k0 = floor(k);
+        f[2] = 150.0f / z; f[3] = 90.0f / z;
+        f[0] = 0.558f - 0.842f * f[2]; f[1] = 0.454f - 0.801f * f[3];
+        f[4] = clampf(q[1], 0, 1); f[5] = clampf(q[2], 0, 1); f[6] = clampf(q[6], 0, 1);
+        f[7] = (float)fmod(3.0 * q[5] * T, 1.0) - 0.53f + 0.53f / z;
+        f[8] = 0.189f * (1.0f - clampf(q[3], 0, 1));
+        f[9] = (float)fmod(3.935 * (1.0 - clampf(q[4], 0, 1)) * T, 1.0);
+        f[10] = 1.0f + 13.0f * (float)fmod(k0, 64.0); f[11] = 1.0f + 13.0f * (float)fmod(k0 + 1.0, 64.0);
+        f[12] = (float)(k - k0); f[13] = clampf(q[7], 0, 1);
+        float cw = hypotf(L->x[1] - L->x[0], L->y[1] - L->y[0]) / f[2], cy = hypotf(L->x[2] - L->x[0], L->y[2] - L->y[0]) / f[3];
+        f[14] = clampf((fminf(cw, cy) - 1.5f) / 1.5f, 0, 1);
+        f[15] = q[5] > 0 ? 1.7f : 0;
         break;
     }
     case VFX_SPHERIZE: case VFX_PINCH:

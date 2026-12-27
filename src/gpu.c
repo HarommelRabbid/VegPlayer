@@ -400,6 +400,45 @@ static const char FRAG_MIRROR_SRC[] = WARP_HEAD
     "    float4 c = lerp(uFx2, tex2D(tex, saturate(t)), ins.x * ins.y);\n"
     WARP_TAIL;
 
+/* PASS_TV: TV Simulator, fitted to VEGAS renders of its presets. A screen of 150 x 90 cells over the picture, each with a
+ * red, a green and a blue stripe and a dark line; every other row of cells darkened (interlacing); a bright band running
+ * down (scan phasing); a glow added on top (phosphorescence); rows pushed sideways by smooth noise (line sync) and the
+ * picture rolling (vertical sync). uFx0: cells = uv * zw + xy; uFx1: grille, interlacing, phosphorescence, band position;
+ * uFx2: row shift, roll, noise seeds now / next; uFx3: blend between them, static, pattern contrast (fades where the
+ * cells get smaller than the screen's pixels), band strength */
+static const char FRAG_TV_SRC[] =
+    "float hs(float n) { float p = frac(n * 0.1031f); p = p * (p + 33.33f); p = p * (p + p); return frac(p); }\n"
+    "float4 main(float2 vTexcoord : TEXCOORD0, uniform sampler2D tex,\n"
+    "            uniform float4 uMatR, uniform float4 uMatG, uniform float4 uMatB,\n"
+    "            uniform float4 uPostR, uniform float4 uPostG, uniform float4 uPostB,\n"
+    "            uniform float4 uTint, uniform float4 uFx0, uniform float4 uFx1, uniform float4 uFx2, uniform float4 uFx3) : COLOR\n"
+    "{\n"
+    "    float2 v = vTexcoord;\n"
+    "    float n = v.y * 12.0f, n0 = floor(n), nf = n - n0;\n"
+    "    float a0 = lerp(hs(n0 + uFx2.z), hs(n0 + 1.0f + uFx2.z), nf);\n"
+    "    float a1 = lerp(hs(n0 + uFx2.w), hs(n0 + 1.0f + uFx2.w), nf);\n"
+    "    float2 t = frac(v + float2(uFx2.x * (1.0f - 2.0f * lerp(a0, a1, uFx3.x)), uFx2.y));\n"
+    "    float4 c = tex2D(tex, t);\n"
+    "    float4 p = float4(c.rgb, 1.0f);\n"
+    "    float3 o = saturate(float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p)));\n"
+    "    float2 g = v * uFx0.zw + uFx0.xy;\n"
+    "    float3 d = abs(frac(g.x + float3(0.23f, 0.5f, 0.74f)) - 0.5f);\n"
+    "    float3 on = lerp(float3(0.37f, 0.37f, 0.37f), saturate(1.35f - 4.6f * d), uFx3.z);\n"
+    "    float3 off = 1.0f - uFx1.x * (1.15f - 0.4f * o);\n"
+    "    float3 tile = lerp(off, float3(1.0f, 1.0f, 1.0f) * (1.0f + 0.46f * uFx1.x), on);\n"
+    "    float ln = lerp(0.22f, saturate(1.0f - 4.5f * abs(frac(g.y + 0.03f) - 0.5f)), uFx3.z);\n"
+    "    float il = lerp(0.43f, saturate(1.15f - 3.03f * abs(frac(g.y * 0.5f + 0.5055f) - 0.5f)), uFx3.z);\n"
+    "    float bd = saturate(1.03f - 5.81f * abs(frac(v.y * uFx0.w / 90.0f - uFx1.w + 0.5f) - 0.5f));\n"
+    "    float k = 1.05f * (1.0f - 0.57f * uFx1.x * ln) * (1.0f - uFx1.y * il) * (1.0f + uFx3.w * bd);\n"
+    "    float3 i = 1.0f - o;\n"
+    "    float3 glow = float3(0.15f * o.r * o.r, 0.33f * (1.0f - i.g * i.g), 0.39f * (1.0f - i.b * i.b * i.b));\n"
+    "    o = o * tile * k + uFx1.z * glow;\n"
+    "    if (uFx3.y > 0.0f) {\n"
+    "        float2 cell = floor(v * float2(400.0f, 300.0f));\n"
+    "        o = lerp(o, float3(1.0f, 1.0f, 1.0f) * hs(cell.x + uFx2.z + 97.0f * hs(cell.y + uFx2.w)), uFx3.y);\n"
+    "    }\n"
+    NL_TAIL;
+
 #define SHADER_VERSION 7   /* bump when a shader's source changes (new shaders just get compiled once) */
 
 typedef struct {
@@ -428,6 +467,7 @@ static FProg g_fp[PASS_COUNT] = {
     { .name = "cookie", .src = FRAG_COOKIE_SRC },
     { .name = "radial", .src = FRAG_RADIAL_SRC },
     { .name = "mirror", .src = FRAG_MIRROR_SRC },
+    { .name = "tvsim", .src = FRAG_TV_SRC },
 };
 /* Linear / Gaussian Blur with fetches set up in the vertex program (an extra pass, not in g_fp: chosen at draw time) */
 static FProg g_blurd = { .name = "blurd", .src = FRAG_BLURD_SRC };

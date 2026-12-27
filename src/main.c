@@ -504,6 +504,7 @@ static const char *vfx_type_name(int t)
     case VFX_SPHERIZE: return "Spherize";
     case VFX_PINCH: return "Pinch/Punch";
     case VFX_MIRROR: return "Mirror";
+    case VFX_TVSIM: return "TV Simulator";
     case VFX_NOOP: return "no-op (default settings)";
     }
     return NULL;

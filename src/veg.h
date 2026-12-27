@@ -55,7 +55,9 @@ enum {
     VFX_SPHERIZE,    /* Spherize: prm = amount, centre x/y (texcoords), scale x/y */
     VFX_PINCH,       /* Pinch/Punch: prm = amount, centre x/y (texcoords), scale x/y */
     VFX_MIRROR,      /* Mirror (OFX, VEGAS 12+): prm = angle (degrees), centre x/y (texcoords), background r,g,b,a */
-    VFX_LAST = VFX_MIRROR
+    VFX_TVSIM,       /* TV Simulator: prm[0..7] = detail zoom, aperture grille, interlacing, line sync, vertical sync, scan
+                      * phasing, phosphorescence, static; prm[8] = time in seconds (filled in by the player) */
+    VFX_LAST = VFX_TVSIM
 };
 #define VFX_MAX_STOPS 8
 typedef struct {

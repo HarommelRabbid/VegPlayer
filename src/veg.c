@@ -178,6 +178,7 @@ static const uint8_t PRESET_MARK[12] = { 0x0b,0,0,0, 0x06,0x01,0,0, 0x01,0,0,0 }
 #define FX_PINCH_GUID     "c8e20570-4059-4edf-9cae-eef966df3b19" /* Sony Pinch/Punch (DXT) */
 #define FX_COOKIE_GUID    "d76643c7-95bd-4519-9718-4115c692ea7d" /* Sony Cookie Cutter (DXT, up to Vegas 10) */
 #define FX_GBLUR_GUID     "1485b954-eb62-11d1-9aa9-00a0c99b12c5" /* Sony Gaussian Blur (DXT, up to Vegas 10) */
+#define FX_TVSIM_GUID     "b892d510-9487-4022-b261-738123b55e47" /* Sony TV Simulator (DXT) */
 #define AFX_PITCH_GUID "ed1b4100-93be-11d0-aebc-00a0c9053912"   /* Sony Pitch Shift (DirectX) */
 #define AFX_REVERB_GUID "607682e0-6e21-11d0-aebc-00a0c9053912"  /* Sony Reverb (DirectX) */
 
@@ -740,6 +741,23 @@ static void parse_vfx_one(St *s, const uint8_t *b, size_t bl, VegVfx *v, int top
                     v->prm[0] = (float)a; v->prm[1] = (float)(0.5 + 0.5 * cx); v->prm[2] = (float)(0.5 - 0.5 * cy);
                     v->prm[3] = (float)sx; v->prm[4] = (float)sy;
                 }
+            }
+        } else if (!strcmp(plug, FX_TVSIM_GUID)) {
+            /* doubles, the sliders in order: detail zoom, aperture grille, interlacing, line sync, vertical sync, scan
+             * phasing, phosphorescence, static ("Reset to None": 1 0 0 1 1 0 0 0) */
+            static const float none[8] = { 1, 0, 0, 1, 1, 0, 0, 0 };
+            size_t pl;
+            const uint8_t *pp = dxt_params(b, bl, &pl);
+            v->type = VFX_UNKNOWN;
+            if (pp && pl >= 64) {
+                int good = 1, diff = 0;
+                for (int k = 0; k < 8; k++) {
+                    double x = rdd(pp + 8 * k);
+                    if (!(x >= -100 && x <= 100)) { good = 0; break; }
+                    v->prm[k] = (float)x;
+                    if (k && fabsf(v->prm[k] - none[k]) > 1e-5f) diff = 1;   /* the zoom alone shows nothing */
+                }
+                if (good) v->type = diff ? VFX_TVSIM : VFX_NOOP;
             }
         } else if (!strcmp(plug, FX_HSL_GUID)) {
             /* doubles: add to hue, saturation, luminance - what Vegas 11 turns into the OFX HSL Adjust's AddToHue,

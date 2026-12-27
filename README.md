@@ -113,7 +113,8 @@ Text and noise generators are skipped (as asked). Solid-colour generators are dr
     whole event frame: the amount is relative to the frame and the blur spills past the picture's edges;
   - Swirl and Wave (each pixel's source position computed in the shader), Deform (a 32x18 grid moved through its edge
     patch on the CPU and drawn as a mesh: a few hundred points a frame instead of a per-pixel inversion), Spherize and Pinch/Punch (a pull along the radius inside an ellipse: 1 - 0.8 amount cos(pi r / 2),
-    squared for Pinch/Punch), Mirror (VEGAS 12+: a reflection across a line at an angle through a centre) and Cookie Cutter (all seven shapes, border, feather, cut-out, repeats).
+    squared for Pinch/Punch), Mirror (VEGAS 12+: a reflection across a line at an angle through a centre), Cookie Cutter (all seven shapes, border, feather, cut-out, repeats)
+    and TV Simulator (Vegas 10 and older: grille, interlacing, line and vertical sync, scan phasing, phosphorescence; its Static slider is a guess).
   Effect settings can be animated (keyframes, with the keyframe types of Pan/Crop). Several of the effects after the first list can be stacked on a layer (up to six): each one past the first is a stage
   of its own, drawn into an offscreen render target of the picture's size before the frame (48 MB of them at most;
   past that a layer keeps only its last effect). All the effects in this list were fitted to VEGAS Pro renders
