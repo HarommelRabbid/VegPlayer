@@ -70,6 +70,7 @@ target_link_libraries(${PROJECT_NAME}
   taihen_stub
   SceShaccCg_stub
   freetype
+  bz2                 # freetype's reader of compressed fonts
   png
   jpeg
   z
