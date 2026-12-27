@@ -509,12 +509,12 @@ static void fx_params(const VegVfx *v, GpuLayer *L, int pw, int ph)
     case VFX_TVSIM: {
         /* speeds and sizes as measured: the band passes 3 x scan phasing times a second, the picture rolls 3.935 x
          * (1 - vertical sync) times a second, the row noise has 12 steps down the picture and changes 15 times a second.
-         * Static wasn't in any test: a plain mix with noise. */
+         * Static also shows the grille, at half its own strength. */
         float z = fmaxf(q[0], 0.05f), T = q[8] > 0 ? q[8] : 0;
         double k = (double)T * 15.0, k0 = floor(k);
         f[2] = 150.0f / z; f[3] = 90.0f / z;
         f[0] = 0.558f - 0.842f * f[2]; f[1] = 0.454f - 0.801f * f[3];
-        f[4] = clampf(q[1], 0, 1); f[5] = clampf(q[2], 0, 1); f[6] = clampf(q[6], 0, 1);
+        f[4] = clampf(q[1] + 0.5f * clampf(q[7], 0, 1), 0, 1); f[5] = clampf(q[2], 0, 1); f[6] = clampf(q[6], 0, 1);
         f[7] = (float)fmod(3.0 * q[5] * T, 1.0) - 0.53f + 0.53f / z;
         f[8] = 0.189f * (1.0f - clampf(q[3], 0, 1));
         f[9] = (float)fmod(3.935 * (1.0 - clampf(q[4], 0, 1)) * T, 1.0);

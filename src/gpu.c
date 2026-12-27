@@ -421,6 +421,7 @@ static const char FRAG_TV_SRC[] =
     "    float4 c = tex2D(tex, t);\n"
     "    float4 p = float4(c.rgb, 1.0f);\n"
     "    float3 o = saturate(float3(dot(uMatR, p), dot(uMatG, p), dot(uMatB, p)));\n"
+    "    float3 sc = o;\n"
     "    float2 g = v * uFx0.zw + uFx0.xy;\n"
     "    float3 d = abs(frac(g.x + float3(0.23f, 0.5f, 0.74f)) - 0.5f);\n"
     "    float3 on = lerp(float3(0.37f, 0.37f, 0.37f), saturate(1.35f - 4.6f * d), uFx3.z);\n"
@@ -433,13 +434,15 @@ static const char FRAG_TV_SRC[] =
     "    float3 i = 1.0f - o;\n"
     "    float3 glow = float3(0.15f * o.r * o.r, 0.33f * (1.0f - i.g * i.g), 0.39f * (1.0f - i.b * i.b * i.b));\n"
     "    o = o * tile * k + uFx1.z * glow;\n"
-    "    if (uFx3.y > 0.0f) {\n"
-    "        float2 cell = floor(v * float2(400.0f, 300.0f));\n"
-    "        o = lerp(o, float3(1.0f, 1.0f, 1.0f) * hs(cell.x + uFx2.z + 97.0f * hs(cell.y + uFx2.w)), uFx3.y);\n"
+    "    if (uFx3.y > 0.0f) {\n"   /* static: a little dimmer, plus noise new in every frame, 430 x 192 points, smooth downwards */
+    "        float2 q = float2(floor(v.x * 430.0f), v.y * 192.0f);\n"
+    "        float q0 = floor(q.y), s = uFx2.z + 37.0f * uFx3.x;\n"
+    "        float r = lerp(hs(q.x + 97.0f * hs(q0 + s)), hs(q.x + 97.0f * hs(q0 + 1.0f + s)), q.y - q0);\n"
+    "        o = o * (1.0f - 0.35f * uFx3.y * sqrt(uFx3.y)) + (4.2f * r - 2.1f) * uFx3.y * uFx3.y * (0.24f + 1.38f * sc);\n"
     "    }\n"
     NL_TAIL;
 
-#define SHADER_VERSION 7   /* bump when a shader's source changes (new shaders just get compiled once) */
+#define SHADER_VERSION 8   /* bump when a shader's source changes (new shaders just get compiled once) */
 
 typedef struct {
     const char *name, *src;

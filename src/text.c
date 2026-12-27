@@ -312,7 +312,7 @@ static void mask_blit(Mask *M, const uint8_t *b, int bw, int bh, int pitch, int 
     }
 }
 
-typedef struct { FT_Face face; double em, asc, desc; int fake_bold, fake_ital, sys; } Run;   /* em, asc, desc: pixels */
+typedef struct { FT_Face face; double em, asc, desc; int fake_bold, fake_ital, sys, thin; } Run;   /* thin: bold only in the spacing (outlined text: seen in VEGAS); em, asc, desc: pixels */
 
 static void run_open(Run *r, const VegTextStyle *st, double em)
 {
@@ -344,12 +344,12 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
             FT_Set_Char_Size(r->face, 0, (FT_F26Dot6)(r->em * 64 + 0.5), 72, 72);
             if (FT_Load_Glyph(r->face, gi, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) return 0;
             FT_GlyphSlot g = r->face->glyph;
-            double adv = g->linearHoriAdvance / 65536.0;
+            double adv = g->linearHoriAdvance / 65536.0 + (r->fake_bold && c != '\n' ? r->em / 40 : 0);   /* as Windows spaces a made-up bold */
             if (M && g->format == FT_GLYPH_FORMAT_OUTLINE && g->outline.n_points > 0) {
                 FT_Outline *o = &g->outline;
-                if (r->fake_bold) {
-                    FT_Pos k = (FT_Pos)(r->em * 64 / 24);
-                    FT_Outline_EmboldenXY(o, k, k / 2);
+                if (r->fake_bold && !r->thin) {
+                    FT_Pos k = (FT_Pos)(r->em * 64 / 40);
+                    FT_Outline_EmboldenXY(o, k, k);
                 }
                 if (r->fake_ital) { FT_Matrix sk = { 0x10000, 0x5700, 0, 0x10000 }; FT_Outline_Transform(o, &sk); }
                 double fx = floor(x), fy = floor(y);
@@ -368,7 +368,7 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
         float sz = (float)r->em * g_pvf.unit;
         scePvfSetCharSize(f, sz, sz);
         if (scePvfGetCharInfo(f, (ScePvfCharCode)c, &ci) < 0) return 0;
-        double adv = ci.glyphMetrics.horizontalAdvance64 / 64.0;
+        double adv = ci.glyphMetrics.horizontalAdvance64 / 64.0 + (r->fake_bold ? r->em / 40 : 0);
         if (M && scePvfGetCharImageRect(f, (ScePvfCharCode)c, &rc) >= 0 && rc.width && rc.height && fabs(x) < 30000 && fabs(y) < 30000) {
             int ix = (int)floor(ci.glyphMetrics.horizontalBearingX64 / 64.0), iy = (int)ceil(ci.glyphMetrics.horizontalBearingY64 / 64.0);
             int bw = rc.width + 4, bh = rc.height + 4;
@@ -381,7 +381,7 @@ static double letter(const Run *r, uint32_t c, Mask *M, double x, double y)
                 im.rect.width = (ScePvfU16)bw; im.rect.height = (ScePvfU16)bh; im.bytesPerLine = (ScePvfU16)bw;
                 im.buffer = b;
                 if (scePvfGetCharGlyphImage(f, (ScePvfCharCode)c, &im) >= 0)
-                    for (int k = 0, nk = r->fake_bold ? MAX(1, (int)(r->em / 24 + 0.5)) : 0; k <= nk; k++)
+                    for (int k = 0, nk = r->fake_bold && !r->thin ? MAX(1, (int)(r->em / 40 + 0.5)) : 0; k <= nk; k++)
                         mask_blit(M, b, bw, bh, bw, (int)floor(x) - 1 + ix + k, (int)floor(y) - 1 - iy);
                 free(b);
             }
@@ -520,7 +520,7 @@ int text_render(const VegText *t, uint8_t *px, int w, int h, int stride)
     Mask M = { calloc(sz, 1), w, h, w, h, 0, 0 }, O = { NULL, w, h, w, h, 0, 0 };
     int rc = -1;
     if (!ln || !M.m) goto done;
-    for (int i = 0; i < t->nst; i++) run_open(&run[i], &t->st[i], t->st[i].pt * t->em * h);
+    for (int i = 0; i < t->nst; i++) { run_open(&run[i], &t->st[i], t->st[i].pt * t->em * h); run[i].thin = t->outline && t->outline_em > 0; }
 
     /* lines: a line is as high as its largest letters; an empty one as its paragraph mark */
     double bw = 0, bh = 0;
@@ -560,7 +560,12 @@ int text_render(const VegText *t, uint8_t *px, int w, int h, int stride)
     }
 
     /* the picture, back to front. Where nothing is drawn, the colour still matters for smooth edges when it is scaled */
-    double ow = t->outline ? t->outline_w * h : 0;
+    double ow = 0;
+    if (t->outline) {   /* sized by the first letter */
+        int i = 0;
+        while (i + 1 < t->n && t->cp[i] <= ' ') i++;
+        ow = t->outline_w * h + t->outline_em * run[t->style[i]].em;
+    }
     const float *under = t->bg[3] > 0 ? t->bg : t->shadow ? t->shadow_rgba : ow > 0 ? t->outline_rgba : t->rgba;
     uint8_t bgp[4] = { (uint8_t)(under[0] * 255 + 0.5f), (uint8_t)(under[1] * 255 + 0.5f), (uint8_t)(under[2] * 255 + 0.5f), (uint8_t)(t->bg[3] * 255 + 0.5f) };
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) memcpy(px + (size_t)j * (size_t)stride + i * 4, bgp, 4);

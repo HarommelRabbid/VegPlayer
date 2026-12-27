@@ -399,7 +399,7 @@ static void ofx_rgba(const OfxParam *ps, int np, const char *name, float *out)
 }
 
 /* Titles & Text (VEGAS 11+): named OFX parameters. The size is checked on a VEGAS 11 render: a point is 4/3 of 1/270 of
- * the frame's height, the lines centred on Location. The outline's and the shadow's units are guesses (no render yet). */
+ * the frame's height, the lines centred on Location; the outline on a VEGAS 20 screenshot. The shadow's units are guesses. */
 static VegText *text_ofx(const uint8_t *b, size_t bl)
 {
     const uint8_t *g = mem_find(b, bl, OFX_WRAP, 16);
@@ -427,8 +427,8 @@ static VegText *text_ofx(const uint8_t *b, size_t bl)
     ofx_rgba(ps, np, "Background", t->bg);
     ofx_rgba(ps, np, "OutlineColor", t->outline_rgba);
     ofx_rgba(ps, np, "ShadowColor", t->shadow_rgba);
-    t->outline_w = 0.5 * sane(ofx_get(ps, np, "OutlineWidth", 0), 0, 100, 0) / 270.0 * scale;   /* a pen centred on the edge */
-    t->outline = t->outline_w > 0;
+    t->outline_em = 0.5 * sane(ofx_get(ps, np, "OutlineWidth", 0), 0, 100, 0) / 100.0;   /* a pen of width % of the letters' size, centred on their edge */
+    t->outline = t->outline_em > 0;
     t->shadow = ofx_get(ps, np, "ShadowEnable", 0) != 0;
     t->shadow_dx = 0.05 * sane(ofx_get(ps, np, "ShadowOffsetX", 0.2), -10, 10, 0.2);
     t->shadow_dy = 0.05 * sane(ofx_get(ps, np, "ShadowOffsetY", 0.2), -10, 10, 0.2);

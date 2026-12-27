@@ -190,7 +190,8 @@ typedef struct {
     double tracking;        /* letter advances are multiplied by this */
     double leading;         /* line spacing (x) */
     float rgba[4], bg[4];
-    int outline; double outline_w; float outline_rgba[4];   /* width: how far it reaches past the letters */
+    int outline; double outline_w, outline_em; float outline_rgba[4];   /* how far it reaches past the letters: a part of the
+                                                                        * frame's height, plus a part of the letters' size */
     int shadow; double shadow_dx, shadow_dy, shadow_blur; float shadow_rgba[4];
 } VegText;
 

@@ -102,7 +102,7 @@ shadow. A `.veg` only holds the *names* of its fonts, so put the font files (`.t
 `fonts.txt` in that folder replaces one font by another (`Square721 BT = Arial`). A missing font is drawn with a close free
 one (Liberation Sans, DejaVu Sans, Comic Relief... if they are there), else Arial as Windows does, else the Vita's own font. The
 project screen says which font each text gets. Sizes and places were checked on VEGAS renders of both generators; the
-units of the outline and of the Titles & Text shadow are estimates. Not done: Titles & Text's animations and keyframes, and
+Titles & Text outline too; the units of its shadow and of the legacy outline are estimates. Not done: Titles & Text's animations and keyframes, and
 Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
 
 ## What is played
@@ -124,7 +124,7 @@ Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
   - Swirl and Wave (each pixel's source position computed in the shader), Deform (a 32x18 grid moved through its edge
     patch on the CPU and drawn as a mesh: a few hundred points a frame instead of a per-pixel inversion), Spherize and Pinch/Punch (a pull along the radius inside an ellipse: 1 - 0.8 amount cos(pi r / 2),
     squared for Pinch/Punch), Mirror (VEGAS 12+: a reflection across a line at an angle through a centre), Cookie Cutter (all seven shapes, border, feather, cut-out, repeats)
-    and TV Simulator (the old DXT one, still what VEGAS 11 to 15 projects use: grille, interlacing, line and vertical sync, scan phasing, phosphorescence; its Static slider is a guess).
+    and TV Simulator (the old DXT one, still what VEGAS 11 to 15 projects use: grille, interlacing, line and vertical sync, scan phasing, phosphorescence, static).
   Effect settings can be animated (keyframes, with the keyframe types of Pan/Crop). Several of the effects after the first list can be stacked on a layer (up to six): each one past the first is a stage
   of its own, drawn into an offscreen render target of the picture's size before the frame (48 MB of them at most;
   past that a layer keeps only its last effect). All the effects in this list were fitted to VEGAS Pro renders
