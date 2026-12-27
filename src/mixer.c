@@ -487,7 +487,8 @@ static void voice_setup(Voice *v, int ei, double t0)
     v->S = event_audio_speed(e);
     int method = g_cfg.force_stretch >= 0 ? g_cfg.force_stretch : (e->has_stretch ? e->stretch_method : VEG_STRETCH_NONE);
     double P = method == VEG_STRETCH_NONE ? e->rate : pow(2.0, e->pitch_semis / 12.0);
-    int preserve_any = 0;
+    int preserve_any = 0, fxmode = -1;   /* fxmode: the Pitch Shift effect's own Classic mode */
+    int own = fabs(P - e->rate) > 1e-6;   /* the event itself is stretched or pitched */
     for (int pass = 0; pass < 2; pass++) {
         const VegAfx *fx = pass ? tr->afx : e->afx;
         int nfx = pass ? tr->nafx : e->nafx;
@@ -496,7 +497,7 @@ static void voice_setup(Voice *v, int ei, double t0)
             if (a->type == AFX_PITCH_SHIFT) {
                 int preserve = g_cfg.pitch_plugin_mode >= 0 ? g_cfg.pitch_plugin_mode : a->preserve;
                 P *= pow(2.0, a->semitones / 12.0);
-                if (preserve) preserve_any = 1;
+                if (preserve) { preserve_any = 1; if (a->mode >= 0 && a->mode < 19) fxmode = a->mode; }
                 else if (pass) v->S *= pow(2.0, a->semitones / 12.0);   /* track-level resampling plug-in */
             } else if (a->type == AFX_VIBRATO && !v->vib && v->vt) {
                 v->vib = 1;
@@ -508,12 +509,16 @@ static void voice_setup(Voice *v, int ei, double t0)
         }
     }
     v->P = P;
+    /* the effect shifts by itself, with Classic in its own mode, whatever the event's method is. (When both change the
+     * pitch, VEGAS runs one after the other; here one pass does the sum, with the event's method) */
+    int by_fx = fxmode >= 0 && !own && g_cfg.force_stretch < 0;
     if (fabs(v->P - v->S) < 1e-6) v->mode = 0;
+    else if (by_fx) v->mode = 1;
     else if (method == VEG_STRETCH_ELASTIQUE && !(method == VEG_STRETCH_NONE && preserve_any)) v->mode = 2;
     else v->mode = 1;
     if (v->mode == 2) { v->L = WSOLA_GRAIN; }
     else if (v->mode == 1) {
-        int a = method == VEG_STRETCH_CLASSIC ? e->stretch_attr : 4;
+        int a = by_fx ? fxmode : method == VEG_STRETCH_CLASSIC ? e->stretch_attr : 4;
         int ms = CLASSIC_MS[(a < 0 ? 0 : a) % 19];
         v->L = (OUT_RATE * ms / 1000) & ~1;
     }

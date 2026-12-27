@@ -177,7 +177,8 @@ Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
     cancellation loses (their measured correlation), so the level stops dipping once per grain (the hollow, phasey
     sound; level spread on noise 11 % -> 4 %, slowed down and pitched alike).
   - *Classic*: granular overlap-add with a grain size per Classic mode (A01–A19) and a narrower alignment search.
-- **Pitch Shift plug-in**: *resample* (speed and pitch change together) and *Classic* (preserve duration).
+- **Pitch Shift plug-in**: *resample* (speed and pitch change together) and *Classic* (preserve duration), in the plug-in's
+  own mode. If the event itself is stretched or pitched too, one pass does both with the event's method.
 - **Vibrato plug-in** (Sony Vibrato): the pitch curve drawn in the plug-in (its points, linear in semitones, times
   the semitone range), repeated at the modulation frequency from the event's start, applied by resampling (the source
   plays faster / slower). Matches VEGAS renders of every system preset sample for sample at constant pitch and within
@@ -196,7 +197,7 @@ The format is reverse-engineered; these offsets came from comparing three Sparta
 | Media pool | `b28f2d5d`: id @0x3c, UTF-16 path @0x60 (full paths, so `Vidéo` folders survive) | solid |
 | Event | `168d206a`: start/length @0x10/0x18 (100 ns), rate @0x28, kind @0x47, level @0x6c, audio fades @0x88/0x90 | level and fades inferred |
 | Take | `168d206d`: in-point @0x10, media id @0x24, name @0x2a | solid |
-| Audio stretch/pitch | `d54ad82a`: method @0x08 (0 Classic, 8 élastique), Classic attribute @0x0c (2 = A03), élastique attribute @0x10 (0 Pro, 1 Efficient), semitones (double) @0x14 | solid for Classic and élastique; None's number not seen yet |
+| Audio stretch/pitch | `d54ad82a`: method @0x08 (0 Classic, 8 élastique), Classic attribute @0x0c (2 = A03), élastique attribute @0x10 (0 Pro, 1 Efficient), semitones (double) @0x14 | solid for Classic and élastique; None's number not seen yet: an event that isn't stretched or pitched may be None where 0 is read |
 | Pitch Shift plug-in | in `b66a95ce`: semitones, cents, ratio (double) | values solid; *preserve duration* flag position **guessed** |
 | Vibrato plug-in | Sony Vibrato `d6802ba0`: i32 params: output gain (centi-dB), semitones x 100, modulation frequency (mHz), blend graph edges, point count, then (position ‰, height %) pairs; only `count` points are used, the pitch is 0 past the last one | checked against VEGAS renders of all system presets; output gain's unit assumed |
 | OFX effects | `1af0e4e6` with the OFX wrapper GUID: named parameters | solid for HSL Adjust, Cookie Cutter, Color Corrector (Secondary) (fitted to renders of their presets) |
