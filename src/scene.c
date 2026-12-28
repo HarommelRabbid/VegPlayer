@@ -522,9 +522,10 @@ static void fx_params(const VegVfx *v, GpuLayer *L, int pw, int ph)
         break;
     }
     case VFX_MIRROR: {
-        /* the angle counts anticlockwise with y up (OFX); 0 = an upright line, the right half showing the left one */
+        /* the side that is kept, clockwise from the top: 0 top (preset Reflect Top, and the default), 90 right, 180 bottom
+         * (Reflect Bottom), -90 left. The normal points to the other side, which shows the reflection (y down here) */
         float a = q[0] * (float)M_PI / 180.0f;
-        f[0] = q[1]; f[1] = q[2]; f[2] = cosf(a); f[3] = -sinf(a);
+        f[0] = q[1]; f[1] = q[2]; f[2] = -sinf(a); f[3] = cosf(a);
         f[4] = ph > 0 ? (float)pw / (float)ph : 1.0f;
         for (int k = 0; k < 4; k++) f[8 + k] = q[3 + k];
         break;
