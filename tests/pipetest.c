@@ -7,6 +7,7 @@
 #include "common.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 #include "veg.h"
 Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "" };
 Session g_s;
@@ -84,6 +85,8 @@ int main(int argc, char **argv)
         sc.layer[i].tint[3], sc.layer[i].fx, sc.layer[i].m[0]);
     /* audio: mix the whole project */
     mixer_init();
+    notes_free();
+    mixer_project_changed();
     int total = (int)(p->duration * OUT_RATE);
     float *blk = malloc(sizeof(float) * 2048);
     int maxv = 0; double peak = 0;
@@ -91,7 +94,7 @@ int main(int argc, char **argv)
     double worst = 0; int worst_at = 0;
     for (int s = 0; s < total; s += 1024) {
         uint64_t b0 = time_us();
-        mixer_mix(blk, 1024, s);
+        mixer_mix_wait(blk, 1024, s);
         double bt = (double)(time_us() - b0);
         if (bt > worst) { worst = bt; worst_at = s; }
         int v = mixer_active_voices(); if (v > maxv) maxv = v;

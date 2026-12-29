@@ -4,6 +4,7 @@
 #include "pfs.h"
 #include "media.h"
 #include "framesel.h"
+#include "notes.h"
 #include "text.h"
 #include "mp4.h"
 #include "veg.h"
@@ -177,6 +178,7 @@ int session_open(const char *veg_path, char *err, size_t errlen)
 
 void session_free_caches(void)
 {
+    notes_free();   /* its workers read the sound freed here */
     for (int i = 0; i < g_s.proj.nmedia && g_s.m; i++) {
         MediaRt *m = &g_s.m[i];
         free(m->vc.pts); free(m->vc.slot); free(m->vc.img); free(m->vc.imgq);

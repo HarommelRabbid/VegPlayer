@@ -165,19 +165,13 @@ Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
   crossfades between overlapping events (dissolve).
 - **Audio pitch attribute** (Event Properties → Time stretch/pitch shift):
   - *None*: pitch follows the playback rate (plain resampling, cubic interpolation).
-  - *élastique*: WSOLA time-stretch/pitch-shift (grains aligned by cross-correlation, to a fraction of a sample;
-    attacks are detected and played once from a single grain with a short crossfade, instead of being smeared or
-    doubled). zplane's élastique is proprietary, so this is an approximation. Measured with `tests/stretchq`: a pure
-    tone comes out about 78 dB clean (was 29–41 dB), clicks stay sharp and undoubled, at the same CPU cost. Pitching
-    up reads grains faster than the source's rate, so they go through a small low-pass ([1 2 1] taps half a stride
-    apart) against aliasing: a rich tone's harmonics are 5–8 dB cleaner at +7 to +19 semitones. OLA methods stay
-    weaker pitching up than down (grains re-read what the last one played). Two things keep that in check: an attack
-    ahead fences off the grains before the one that plays it (they end before it, re-aligned within the sound before
-    it), so hits play once (doubled clicks in `tests/stretchq`: +12 semitones 2/7 -> 0/7, +19 7/7 -> 0/7, slowed to
-    0.5x 2/4 -> 0/4); and where two overlapping grains don't fully line up, the mix is lifted by what their partial
-    cancellation loses (their measured correlation), so the level stops dipping once per grain (the hollow, phasey
-    sound; level spread on noise 11 % -> 4 %, slowed down and pitched alike).
-    Attacks are played when they are due, within 0.2 ms (VEGAS's élastique: within a few ms).
+  - *élastique*: zplane's élastique is proprietary; [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)
+    (MIT, `third_party/signalsmith`) takes its place, for pitch and speed alike. It is too heavy to run for every event as
+    it plays, but remixes play the same few pitched clips over and over: each different one is made once, a tenth of a
+    second at a time, by two low-priority threads just ahead of playback (`src/notes.c`), and kept in memory while the
+    project is open. If a piece isn't there in time, playback waits for it ("PREPARING PITCHES"); an export always waits.
+    The log's "notes:" lines tell how long it took. Clicks land within 0.5 ms of their time from 0.5x to 2x speed
+    (`tests/stretchq` measures purity, attacks and level).
   - *Classic*: as VEGAS does it, measured on its render of a test sound (mode A03, -12 to +12 semitones): pieces of 75 ms
     of sound laid one after the other, each starting up to 15 ms later in the source than its nominal place, where it
     continues the last one best, with a 15 ms crossfade; then resampled for the pitch. So clicks get lost pitched down and

@@ -8,6 +8,7 @@
 #include "common.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 Session g_s;
 Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "" };
 void log_printf(const char *fmt, ...) { (void)fmt; }
@@ -38,7 +39,7 @@ int main(int argc, char **argv)
     }
     p->tracks[0].kind = VEG_KIND_AUDIO; p->tracks[0].level = 1; p->tracks[0].first_event = 0; p->tracks[0].nevents = nv;
     p->duration = 8;
-    static const char *NAME[] = { "None (resample)", "Classic", "elastique (WSOLA)" };
+    static const char *NAME[] = { "None (resample)", "Classic", "elastique (notes)" };
     static const int METH[] = { VEG_STRETCH_NONE, VEG_STRETCH_CLASSIC, VEG_STRETCH_ELASTIQUE };
     double base = 0;
     for (int m = 0; m < 3; m++) {
@@ -52,10 +53,12 @@ int main(int argc, char **argv)
             if (METH[m] == VEG_STRETCH_NONE) e->rate = pow(2.0, e->pitch_semis / 12.0);   /* resampling: pitch via rate */
         }
         mixer_init();
+        notes_free();
+        mixer_project_changed();
         int total = 48000 * 8;
         float *out = malloc(sizeof(float) * 2 * 1024);
         double t0 = now();
-        for (int s = 0; s < total; s += 1024) mixer_mix(out, 1024, s);
+        for (int s = 0; s < total; s += 1024) mixer_mix_wait(out, 1024, s);
         double dt = now() - t0;
         if (m == 0) base = dt;
         printf("%-20s %2d voices: %7.1f ms for 8 s  (%6.0fx real time, %.1fx the cost of resampling)\n", NAME[m], nv, dt * 1000, 8.0 / dt, dt / base);

@@ -2,6 +2,7 @@
 #include "mixer.h"
 #include "common.h"
 #include "media.h"
+#include "notes.h"
 #include "veg.h"
 
 #include <math.h>
@@ -15,8 +16,6 @@
 
 #define MAX_VOICES 64
 #define VIB_N 512                /* Vibrato tables: samples per cycle */
-#define WSOLA_GRAIN 2048         /* élastique approximation: 43 ms grains, 50 % overlap */
-#define WSOLA_SEARCH 480         /* +-10 ms */
 #define AA_K 0.5               /* pitching up: anti-alias taps at half a stride either side */
 
 
@@ -36,7 +35,7 @@ double event_audio_speed(const VegEvent *e)
 
 typedef struct {
     int used, ev, track;
-    int mode;                /* 0 resample, 1 Classic (spliced pieces), 2 WSOLA */
+    int mode;                /* 0 resample, 1 Classic (spliced pieces), 2 a note made by notes.c (elastique) */
     double S, P;             /* source speed and pitch factor (1 = normal) */
     double ksrc;             /* source frames per output frame */
     double src0;             /* source frame at event time 0 */
@@ -47,22 +46,18 @@ typedef struct {
     /* fast source access: the segment read last ([cs, cs + cn) frames, samples cp) */
     int64_t cs, cn; const int16_t *cp;
     double rpos;             /* resampling: source position of the next output frame */
-    /* granular */
-    int L, H;
-    const float *win;
+    /* Classic */
     double gp[2]; int64_t gk[2];
     /* Classic (see classic_pos): piece length, crossfade and search range in frames of the source's timeline at OUT_RATE,
      * and how far into the piece the next output frame is */
     double cH, cX, cD, cu;
-    int64_t gki; int goff;   /* grain of the next output frame and the offset in it (no division per sample) */
-    /* fixed-point read cursors of the two overlapping grains (0 = older, at offset goff + H; 1 = newer, at goff):
+    int64_t gki;             /* piece of the next output frame */
+    /* fixed-point read cursors of the two overlapping grains (0 = older, one piece further on; 1 = newer):
      * integer frame + 32-bit fraction, advanced by addition; each caches the segment it reads */
     struct { int32_t i; uint32_t f; int32_t lo, hi, cs; const int16_t *cp; } cur[2];
     int cur_ok;
-    int sharp, sharp_next;   /* this / the next grain switch is a transient: a short crossfade, the attack plays once */
-    int sharp_at, sharp_at_next;   /* when in the hop that switch happens, output frames */
-    float rho, rho_next;     /* how alike the two overlapping grains are (normalised correlation at the join, 0..1) */
-    double onset;            /* source frame of the last attack placed (later grains must start after it), or -1e18 */
+    const Note *note;
+    double npos;             /* a note with Vibrato: where in it the next output frame is */
     int64_t fz_in, fz_out;   /* output frames before fz_in / from fz_out on are inside a fade */
     /* Vibrato: the source is read at rate(phase) = 2^(curve(phase) * range / 12) times the normal speed; the phase
      * runs at vfreq from the event's start. vt: rate per phase (VIB_N + 1 values), then the rate's running integral
@@ -79,23 +74,6 @@ static float *g_vt_pool;
 static int *g_next;              /* per track: next event that hasn't started */
 static int g_ntracks_alloc;
 static int64_t g_expect = -1;    /* sample the next mix call should start at */
-
-/* ------------------------------------------------------------------ windows */
-
-static struct { int L; float *w; } g_win[8];
-
-static const float *hann(int L)
-{
-    for (int i = 0; i < 8; i++) if (g_win[i].L == L) return g_win[i].w;
-    int slot = 0;
-    for (int i = 0; i < 8; i++) if (!g_win[i].L) { slot = i; break; }
-    free(g_win[slot].w);
-    g_win[slot].w = malloc(sizeof(float) * (size_t)L);
-    if (!g_win[slot].w) { g_win[slot].L = 0; return NULL; }
-    g_win[slot].L = L;
-    for (int i = 0; i < L; i++) g_win[slot].w[i] = (float)(0.5 - 0.5 * cos(2.0 * M_PI * i / L));
-    return g_win[slot].w;
-}
 
 /* ------------------------------------------------------------------ source access */
 
@@ -211,154 +189,10 @@ static void mono_window(Voice *v, int lo, int n, float *dst)
     }
 }
 
-/* ------------------------------------------------------------------ granular engine */
-
-static double grain_nominal(const Voice *v, int64_t k) { return v->src0 + (double)(k * v->H) * v->ksrc * v->S; }
+/* ------------------------------------------------------------------ Classic */
 
 #define SCR_LEN 16384
-static float g_scr[SCR_LEN], g_ref[SCR_LEN];   /* search window / reference (only the audio thread mixes) */
-
-/* WSOLA: start of grain k near its nominal position, chosen so its first half continues grain k-1 best.
- * Also looks for an attack (a sudden energy jump) where grain k starts: then the grain is placed so the attack falls
- * just after the switch to it, which is short and happens when the attack is due (v->sharp_next, sharp_at_next): the
- * attack is heard once, on time, not smeared. */
-static double grain_aligned(Voice *v, int64_t k, double prev_pos)
-{
-    double nom = grain_nominal(v, k);
-    double p = v->ksrc * v->P;
-    double nat = prev_pos + v->H * p;
-    const int DEC = 16;
-    int D = (int)(WSOLA_SEARCH * v->ksrc) + 1;
-    int npts = v->H / DEC;
-    v->sharp_next = 0;
-    v->sharp_at_next = 0;
-    v->rho_next = 1.0f;
-    if (npts > 256) npts = 256;
-    if (npts < 2) return nom;
-    int offs[256];
-    for (int j = 0; j < npts; j++) offs[j] = (int)((double)j * DEC * p);
-    int span = offs[npts - 1] + 1;
-    if (span + 64 > SCR_LEN) return nom;
-    if (2 * D + 16 + span > SCR_LEN) D = (SCR_LEN - 16 - span) / 2;
-    /* ---- attacks (sudden energy jumps): each is played once, from one grain, near its own time.
-     * The grain that hosts an attack is the one whose nominal start comes within a hop before it: that grain is placed
-     * so the attack falls just after its start, and the switch to it is short (v->sharp_next). Grains before the host
-     * must not reach the attack at all: when grains read faster than the source advances (pitching up), a grain
-     * spans up to twice the source its hop covers, and used to play the attack early, which the host then played
-     * again (doubled drums). So an attack ahead sets a fence: this grain starts early enough to end before it, its
-     * read re-aligned within the sound before the attack (the sustain gets stretched, the hit doesn't repeat). */
-    double rd = 2.0 * v->H * p;                         /* source frames a grain reads */
-    double hop = v->H * v->ksrc * v->S;
-    double fence_lim = 1e300;                           /* this grain's latest start */
-    {
-        const int B = 128;
-        int pre = 3 * B;
-        int len = pre + (int)(D + 8 + rd) + B;          /* scan [nom, nom + D + rd]: all grain k could read */
-        if (len > SCR_LEN) len = SCR_LEN;
-        int lo = ifloor(nom) - pre;
-        mono_window(v, lo, len, g_scr);
-        float prev = 0;
-        for (int b = 0; b < 3; b++) { float e = 0; for (int q = 0; q < B; q++) e += g_scr[b * B + q] * g_scr[b * B + q]; prev += e; }
-        prev /= 3;
-        int b0 = 0;   /* an attack placed for an earlier grain isn't detected again: scan from just after it */
-        if (v->onset > nom - 4 * B) { double ob = (v->onset + 32 * p - nom) / B; b0 = ob > 0 ? (int)ob + 1 : 0; }
-        int nb = (len - pre) / B;
-        for (int b = b0; b < nb; b++) {
-            int s0 = pre + b * B;
-            float e = 0, pk = 0;
-            for (int q = 0; q < B; q++) { float a = g_scr[s0 + q]; e += a * a; if (fabsf(a) > pk) pk = fabsf(a); }
-            if (e > 8.0f * prev + 0.02f * B * 1e-3f && e > B * 2e-4f) {   /* a jump of 9 dB+ above about -37 dBFS */
-                int q = 0;
-                while (q < B && fabsf(g_scr[s0 + q]) < 0.5f * pk) q++;   /* where it starts within the block */
-                int onset = lo + s0 + q;
-                if ((double)onset - 48.0 * p < nom + hop) { /* this grain hosts it */
-                    /* when it is due, in output frames from the grain's start: until just before, the last grain goes on
-                     * alone (it ends before the attack, see the fence), so the attack is heard at its own time */
-                    double due = ((double)onset - nom) / (v->ksrc * v->S) - 48.0;
-                    v->sharp_at_next = due < 0 ? 0 : due > v->H - 48 ? v->H - 48 : (int)due;
-                    v->sharp_next = 1;
-                    v->onset = onset;
-                    return (double)onset - (48.0 + v->sharp_at_next) * p;
-                }
-                fence_lim = (double)onset - 32.0 * p - rd;  /* a later grain hosts it: end before it */
-                break;
-            }
-            prev = prev * 0.5f + e * 0.5f;
-        }
-    }
-    /* the search range: around the nominal start, or ending at the fence when that comes first */
-    double centre = nom;
-    if (fence_lim < centre + D + 7) centre = fence_lim - D - 7;
-    if (v->onset > -1e17 && centre < v->onset + 32.0 * p - D - 7) {
-        /* squeezed between the last attack and the next: too close for a grain to fit, so the next attack's host
-         * comes early (as before) */
-        if (fence_lim < 1e299) {
-            double o = fence_lim + 32.0 * p + rd;
-            v->sharp_next = 1;
-            v->onset = o;
-            return o - 48.0 * p;
-        }
-    }
-    int base = ifloor(centre) - D - 8;
-    mono_window(v, base, 2 * D + 16 + span, g_scr);
-    int dmax = D + 7;
-    if (fence_lim < 1e299) { double m = fence_lim - (double)(base + D + 8); if (m < dmax) dmax = (int)floor(m); }
-
-    /* reference: how grain k-1 continues */
-    int nb = ifloor(nat);
-    mono_window(v, nb, span, g_ref);
-    float y[256], ey = 0;
-    for (int j = 0; j < npts; j++) { y[j] = g_ref[offs[j]]; ey += y[j] * y[j]; }
-    if (ey < 1e-6f) return fence_lim < nom ? fence_lim : nom;   /* silence: nothing to align */
-    /* coarse to fine: every 16 frames scoring every other point, then every 4 within +-15, then every frame within
-     * +-3 (about a third of the work of a step-8 search, same final precision) */
-    /* after an attack: this grain mustn't start before it (it would play the attack a second time) */
-    int dmin = -D - 7;
-    if (v->onset > -1e17) {
-        double need = v->onset + 32.0 * p - (double)(base + D + 8);
-        if (need > D + 7) return v->onset + 32.0 * p;      /* the whole range is before the attack: just after it */
-        if (need > dmin) dmin = (int)ceil(need);
-    }
-    if (dmax < dmin) dmax = dmin;
-    int bestd = dmin > 0 ? dmin : 0;
-    if (bestd > dmax) bestd = dmax;
-    static const int STEP[3] = { 16, 4, 1 }, HALF[3] = { 0, 15, 3 }, PSTEP[3] = { 2, 1, 1 };
-    for (int pass = 0; pass < 3; pass++) {
-        int cbest = bestd;
-        int lo = pass ? cbest - HALF[pass] : (-D > dmin ? -D : dmin), hi = pass ? cbest + HALF[pass] : D;
-        if (lo < dmin) lo = dmin;
-        if (hi > dmax) hi = dmax;
-        if (lo > hi) lo = hi;
-        float bestc = -1e30f;
-        for (int d = lo; d <= hi; d += STEP[pass]) {
-            const float *x = g_scr + (d + D + 8);
-            float c = 0, ex = 0;
-            for (int j = 0; j < npts; j += PSTEP[pass]) { float xv = x[offs[j]]; c += xv * y[j]; ex += xv * xv; }
-            float score = ex > 1e-9f ? c / sqrtf(ex) : -1e30f;
-            if (score > bestc) { bestc = score; bestd = d; }
-        }
-    }
-    /* sub-sample: the peak of a parabola through the scores around the best offset. Whole-sample alignment leaves up
-     * to half a sample of phase error at every grain join, which is what limited a pure tone to ~30-40 dB */
-    float sc[3];
-    for (int q = -1; q <= 1; q++) {
-        int d = bestd + q;
-        if (d < dmin || d > dmax) return (double)(base + D + 8) + bestd + (nat - nb);
-        const float *x = g_scr + (d + D + 8);
-        float c = 0, ex = 0;
-        for (int j = 0; j < npts; j++) { float xv = x[offs[j]]; c += xv * y[j]; ex += xv * xv; }
-        sc[q + 1] = ex > 1e-9f ? c / sqrtf(ex) : -1e30f;
-    }
-    {   /* the grains' likeness at the join (sets how much the overlap is lifted, voice_render) */
-        float r = sc[1] / sqrtf(ey);
-        v->rho_next = r < 0 ? 0 : r > 1 ? 1 : r;
-    }
-    float den = sc[0] - 2 * sc[1] + sc[2], frac = 0;
-    if (den < -1e-12f) { frac = 0.5f * (sc[0] - sc[2]) / den; if (frac > 0.5f) frac = 0.5f; if (frac < -0.5f) frac = -0.5f; }
-    /* the candidates were sampled from whole frames (base + D + 8 + d) against a reference sampled from floor(nat):
-     * the grain that continues grain k-1 exactly starts that far from floor(nat)'s match, plus nat's fraction */
-    return (double)(base + D + 8) + bestd + frac + (nat - nb);
-}
+static float g_scr[SCR_LEN], g_ref[SCR_LEN];   /* search window / how the last piece goes on (only the audio thread mixes) */
 
 /* ---- Classic, as VEGAS does it (measured on its render of a test sound at -12..+12 semitones, mode A03): the sound is
  * first stretched at its own pitch, by laying pieces of a fixed length one after the other, then read faster or slower for
@@ -399,21 +233,9 @@ static double classic_pos(Voice *v, int64_t k, double prev)
 static void grain_prepare(Voice *v, int64_t k)
 {
     if (v->gk[1] == k) return;
-    if (v->mode == 1) {
-        if (v->gk[1] == k - 1) { v->gp[0] = v->gp[1]; v->gp[1] = classic_pos(v, k, v->gp[0]); }
-        else { v->gp[0] = classic_nominal(v, k - 1); v->gp[1] = classic_nominal(v, k); }
-        v->gk[0] = k - 1; v->gk[1] = k;
-        return;
-    }
-    if (v->gk[1] == k - 1) {
-        v->gp[0] = v->gp[1]; v->gk[0] = v->gk[1];
-        v->gp[1] = grain_aligned(v, k, v->gp[0]);
-        v->gk[1] = k;
-    } else {   /* (re)start: no history */
-        v->gk[0] = k - 1; v->gp[0] = grain_nominal(v, k - 1);
-        v->gk[1] = k; v->gp[1] = grain_nominal(v, k);
-        v->sharp_next = 0;
-    }
+    if (v->gk[1] == k - 1) { v->gp[0] = v->gp[1]; v->gp[1] = classic_pos(v, k, v->gp[0]); }
+    else { v->gp[0] = classic_nominal(v, k - 1); v->gp[1] = classic_nominal(v, k); }
+    v->gk[0] = k - 1; v->gk[1] = k;
 }
 
 /* ---- grain cursors: fixed-point positions, per-cursor segment cache, cubic reads */
@@ -525,6 +347,36 @@ double event_vibrato_reach(const VegEvent *e, const VegTrack *t)
  * 15 ms measured for A03; the other modes' numbers aren't measured) */
 static const int CLASSIC_MS[19] = { 80, 70, 60, 50, 40, 100, 120, 150, 30, 25, 20, 90, 110, 130, 35, 45, 55, 65, 75 };
 
+/* what decides how an event is played: its own stretch and pitch, the Pitch Shift effects, the options */
+void event_pitch(int ei, EventPitch *ep)
+{
+    const VegEvent *e = &g_s.proj.events[ei];
+    const VegTrack *tr = &g_s.proj.tracks[e->track];
+    double S = event_audio_speed(e);
+    int method = g_cfg.force_stretch >= 0 ? g_cfg.force_stretch : (e->has_stretch ? e->stretch_method : VEG_STRETCH_NONE);
+    double P = method == VEG_STRETCH_NONE ? e->rate : pow(2.0, e->pitch_semis / 12.0);
+    int fxmode = -1;                       /* the Pitch Shift effect's own Classic mode */
+    int own = fabs(P - e->rate) > 1e-6;    /* the event itself is stretched or pitched */
+    for (int pass = 0; pass < 2; pass++) {
+        const VegAfx *fx = pass ? tr->afx : e->afx;
+        int nfx = pass ? tr->nafx : e->nafx;
+        for (int k = 0; k < nfx; k++) {
+            const VegAfx *a = &fx[k];
+            if (a->type != AFX_PITCH_SHIFT) continue;
+            int preserve = g_cfg.pitch_plugin_mode >= 0 ? g_cfg.pitch_plugin_mode : a->preserve;
+            P *= pow(2.0, a->semitones / 12.0);
+            if (preserve) { if (a->mode >= 0 && a->mode < 19) fxmode = a->mode; }
+            else if (pass) S *= pow(2.0, a->semitones / 12.0);   /* track-level resampling plug-in */
+        }
+    }
+    /* the effect shifts by itself, with Classic in its own mode, whatever the event's method is. (When both change the
+     * pitch, VEGAS runs one after the other; here one pass does the sum, with the event's method) */
+    int by_fx = fxmode >= 0 && !own && g_cfg.force_stretch < 0;
+    ep->S = S; ep->P = P;
+    ep->mode = fabs(P - S) < 1e-6 ? 0 : by_fx ? 1 : method == VEG_STRETCH_ELASTIQUE ? 2 : 1;
+    ep->attr = by_fx ? fxmode : method == VEG_STRETCH_CLASSIC ? e->stretch_attr : 4;
+}
+
 static void voice_setup(Voice *v, int ei, double t0)
 {
     VegProject *p = &g_s.proj;
@@ -533,50 +385,25 @@ static void voice_setup(Voice *v, int ei, double t0)
     memset(v, 0, offsetof(Voice, vt));
     v->level_mul = 1.0f;
     v->used = 1; v->ev = ei; v->track = e->track;
-    v->onset = -1e18;
     v->ac = &g_s.m[e->media].ac;
     v->ksrc = (double)v->ac->rate / OUT_RATE;
-    v->S = event_audio_speed(e);
-    int method = g_cfg.force_stretch >= 0 ? g_cfg.force_stretch : (e->has_stretch ? e->stretch_method : VEG_STRETCH_NONE);
-    double P = method == VEG_STRETCH_NONE ? e->rate : pow(2.0, e->pitch_semis / 12.0);
-    int preserve_any = 0, fxmode = -1;   /* fxmode: the Pitch Shift effect's own Classic mode */
-    int own = fabs(P - e->rate) > 1e-6;   /* the event itself is stretched or pitched */
+    EventPitch ep;
+    event_pitch(ei, &ep);
+    v->S = ep.S; v->P = ep.P; v->mode = ep.mode;
+    if (v->mode == 2 && !(v->note = note_of(ei))) { v->mode = 1; ep.attr = 2; }   /* no memory for the note */
     for (int pass = 0; pass < 2; pass++) {
         const VegAfx *fx = pass ? tr->afx : e->afx;
         int nfx = pass ? tr->nafx : e->nafx;
         for (int k = 0; k < nfx; k++) {
             const VegAfx *a = &fx[k];
-            if (a->type == AFX_PITCH_SHIFT) {
-                int preserve = g_cfg.pitch_plugin_mode >= 0 ? g_cfg.pitch_plugin_mode : a->preserve;
-                P *= pow(2.0, a->semitones / 12.0);
-                if (preserve) { preserve_any = 1; if (a->mode >= 0 && a->mode < 19) fxmode = a->mode; }
-                else if (pass) v->S *= pow(2.0, a->semitones / 12.0);   /* track-level resampling plug-in */
-            } else if (a->type == AFX_VIBRATO && !v->vib && v->vt) {
-                v->vib = 1;
-                vib_tables(a, v->vt);
-                v->vfreq = a->rate_hz;
-                v->vcyc = v->vt[2 * VIB_N + 1];
-                if (a->gain_db != 0) v->level_mul *= (float)pow(10.0, a->gain_db / 20.0);
-            }
+            if (a->type != AFX_VIBRATO || v->vib || !v->vt) continue;
+            v->vib = 1;
+            vib_tables(a, v->vt);
+            v->vfreq = a->rate_hz;
+            v->vcyc = v->vt[2 * VIB_N + 1];
+            if (a->gain_db != 0) v->level_mul *= (float)pow(10.0, a->gain_db / 20.0);
         }
     }
-    v->P = P;
-    /* the effect shifts by itself, with Classic in its own mode, whatever the event's method is. (When both change the
-     * pitch, VEGAS runs one after the other; here one pass does the sum, with the event's method) */
-    int by_fx = fxmode >= 0 && !own && g_cfg.force_stretch < 0;
-    if (fabs(v->P - v->S) < 1e-6) v->mode = 0;
-    else if (by_fx) v->mode = 1;
-    else if (method == VEG_STRETCH_ELASTIQUE && !(method == VEG_STRETCH_NONE && preserve_any)) v->mode = 2;
-    else v->mode = 1;
-    if (v->mode == 2) { v->L = WSOLA_GRAIN; }
-    else if (v->mode == 1) {
-        int a = by_fx ? fxmode : method == VEG_STRETCH_CLASSIC ? e->stretch_attr : 4;
-        int ms = CLASSIC_MS[(a < 0 ? 0 : a) % 19];
-        v->cX = v->cD = OUT_RATE * ms * 0.25 / 1000;
-        v->cH = v->cX * 5;
-        v->gk[0] = v->gk[1] = INT64_MIN / 4;
-    }
-    if (v->mode == 2) { v->H = v->L / 2; v->win = hann(v->L); v->gk[0] = v->gk[1] = INT64_MIN / 4; }
     v->src0 = e->offset * e->rate * v->ac->rate;
     v->len = e->length;
     v->len_n = (int64_t)llround(e->length * OUT_RATE);
@@ -585,24 +412,27 @@ static void voice_setup(Voice *v, int ei, double t0)
     v->fi = e->fade_in; v->fo = e->fade_out; v->xi = e->xfade_in; v->xo = e->xfade_out;
     v->segc = 0;
     seg_remember(v, v->ac->seg[0].start);
+    v->npos = (double)v->n;
     if (v->vib) {
-        /* source frames read by output frame n: the rate integrated from the event's start */
+        /* frames read by output frame n: the rate integrated from the event's start */
         v->vstep = v->vfreq / OUT_RATE;
         double x = (double)v->n * v->vstep, c = floor(x), fr = x - c, k = fr * VIB_N;
         int i = (int)k;
         if (i >= VIB_N) i = VIB_N - 1;
         const float *cum = v->vt + VIB_N + 1;
         double part = cum[i] + (cum[i + 1] - cum[i]) * (k - i);
-        v->rpos = v->src0 + (c * v->vcyc + part) / v->vfreq * OUT_RATE * v->ksrc * v->S;
+        v->npos = (c * v->vcyc + part) / v->vfreq * OUT_RATE;
         v->vph = fr;
-    } else v->rpos = v->src0 + (double)v->n * v->ksrc * v->S;
+    }
+    v->rpos = v->src0 + v->npos * v->ksrc * v->S;
     if (v->mode == 1) {
+        int ms = CLASSIC_MS[(ep.attr < 0 ? 0 : ep.attr) % 19];
+        v->cX = v->cD = OUT_RATE * ms * 0.25 / 1000;
+        v->cH = v->cX * 5;
+        v->gk[0] = v->gk[1] = INT64_MIN / 4;
         double u = (double)v->n * v->P, k = floor(u / v->cH);
         v->gki = (int64_t)k;
         v->cu = u - k * v->cH;
-    } else if (v->mode) {
-        v->gki = v->n >= 0 ? v->n / v->H : -((-v->n + v->H - 1) / v->H);   /* once per voice */
-        v->goff = (int)(v->n - v->gki * v->H);
     }
     {   /* fade regions in output frames: gains are only computed in there */
         double fin = v->fi > v->xi ? v->fi : v->xi, fout = v->fo > v->xo ? v->fo : v->xo;
@@ -631,10 +461,11 @@ static void voice_render(Voice *v, float *out, int from, int to)
     const float tvol = g_s.proj.tracks[v->track].level;   /* track volume: the UI slider changes it while playing */
     double inv = 1.0 / OUT_RATE;
     double p = v->ksrc * v->S;          /* resampling: source frames per output frame */
-    double gstep = v->ksrc * v->P;      /* granular: source frames per output frame inside a grain */
+    double gstep = v->ksrc * v->P;      /* Classic: source frames per output frame inside a piece */
     int32_t gsi = (int32_t)floor(gstep);   /* the same as 32.32 fixed point */
     uint32_t gsf = (uint32_t)((gstep - gsi) * 4294967296.0);
-    const int XF = 32;                  /* crossfade at a transient, output frames */
+    const int16_t *npcm = NULL;
+    int nready = v->note ? note_frames(v->note, &npcm) : 0;
     /* pitching up past 1.2x the source rate: the anti-alias read (half a stride either side) */
     int64_t aa = gstep >= 1.2 ? (int64_t)(gstep * AA_K * 4294967296.0) : 0;
     for (int j = from; j < to; j++, v->n++) {
@@ -651,45 +482,40 @@ static void voice_render(Voice *v, float *out, int from, int to)
         if (v->mode == 0) {
             fetch_cubic(v, v->rpos, &l, &r);
             v->rpos += p * vr;
+        } else if (v->mode == 2) {
+            l = r = 0;
+            if (!v->vib) {
+                if (v->n >= 0 && v->n < nready) { const int16_t *q = npcm + (size_t)v->n * 2; l = q[0] * (1.0f / 32768.0f); r = q[1] * (1.0f / 32768.0f); }
+            } else {   /* Vibrato reads the finished note at its changing speed */
+                int i = ifloor(v->npos);
+                if (i >= 0 && i < nready - 2) {
+                    float t = (float)(v->npos - i), t2 = t * t, t3 = t2 * t;
+                    float c0 = -0.5f * t3 + t2 - 0.5f * t, c1 = 1.5f * t3 - 2.5f * t2 + 1.0f, c2 = -1.5f * t3 + 2.0f * t2 + 0.5f * t, c3 = 0.5f * t3 - 0.5f * t2;
+                    const int16_t *q = npcm + (size_t)i * 2, *b = i > 0 ? q - 2 : q;
+                    l = (b[0] * c0 + q[0] * c1 + q[2] * c2 + q[4] * c3) * (1.0f / 32768.0f);
+                    r = (b[1] * c0 + q[1] * c1 + q[3] * c2 + q[5] * c3) * (1.0f / 32768.0f);
+                }
+                v->npos += vr;
+            }
         } else {
-            if (v->vib) {   /* granular voices: the pitch follows the curve (their timing stays the stretch's) */
+            if (v->vib) {   /* the pitch follows the curve (the timing stays the stretch's) */
                 double st = gstep * vr;
                 gsi = (int32_t)floor(st);
                 gsf = (uint32_t)((st - gsi) * 4294967296.0);
                 aa = st >= 1.2 ? (int64_t)(st * AA_K * 4294967296.0) : 0;
             }
-            if (v->mode == 1) {
-                while (v->cu >= v->cH) { v->cu -= v->cH; v->gki++; }
-            } else if (v->goff >= v->H) { v->goff -= v->H; v->gki++; }
+            while (v->cu >= v->cH) { v->cu -= v->cH; v->gki++; }
             if (v->gk[1] != v->gki) {
                 int cont = v->cur_ok && v->gk[1] == v->gki - 1;
                 grain_prepare(v, v->gki);
-                /* the newer grain becomes the older one: its cursor is already where that one reads (offset H) */
+                /* the newer piece becomes the older one: its cursor is already where that one reads */
                 if (cont) v->cur[0] = v->cur[1];
-                else cursor_set(v, 0, v->gp[0] + (v->mode == 1 ? (v->cu + v->cH) * v->ksrc : (v->goff + v->H) * gstep));
-                cursor_set(v, 1, v->gp[1] + (v->mode == 1 ? v->cu * v->ksrc : v->goff * gstep));
-                v->sharp = cont ? v->sharp_next : 0;
-                v->sharp_at = v->sharp_at_next;
-                v->rho = cont ? v->rho_next : 1.0f;
+                else cursor_set(v, 0, v->gp[0] + (v->cu + v->cH) * v->ksrc);
+                cursor_set(v, 1, v->gp[1] + v->cu * v->ksrc);
                 v->cur_ok = 1;
             }
-            /* output frame = grain k at offset goff + grain k-1 at offset goff + H (50 % overlap, Hann: sums to 1);
-             * at a transient: a short crossfade to grain k, then grain k alone */
-            int i1 = v->goff, i0 = i1 + v->H;
-            float w1, w0, sl, sr;
-            if (v->mode == 1) { w1 = v->cu < v->cX && v->gki > 0 ? (float)(v->cu / v->cX) : 1.0f; w0 = 1.0f - w1; }
-            else if (v->sharp) { int q = i1 - v->sharp_at; w1 = q <= 0 ? 0.0f : q < XF ? (float)q * (1.0f / XF) : 1.0f; w0 = 1.0f - w1; }
-            else {
-                w1 = v->win ? v->win[i1] : 0.5f; w0 = v->win ? v->win[i0] : 0.5f;
-                /* grains that don't fully line up partly cancel in the overlap: the level dips once a grain, the
-                 * hollow, phasey sound (slowed down or pitched alike). Lift the mix by what's lost for grains this
-                 * alike: power w1^2 + w0^2 + 2 rho w1 w0 back to 1 (rho 1: nothing to do) */
-                if (v->rho < 0.98f) {
-                    float pw = w1 * w1 + w0 * w0 + 2.0f * v->rho * w1 * w0;
-                    float g = 1.0f / sqrtf(pw > 0.25f ? pw : 0.25f);
-                    w1 *= g; w0 *= g;
-                }
-            }
+            /* the new piece fades in over the last one's going on, then plays alone */
+            float sl, sr, w1 = v->cu < v->cX && v->gki > 0 ? (float)(v->cu / v->cX) : 1.0f, w0 = 1.0f - w1;
             if (aa) cursor_read_aa(v, 1, aa, &sl, &sr); else cursor_read(v, 1, &sl, &sr);
             l = w1 * sl; r = w1 * sr;
             if (w0 > 0) {
@@ -698,7 +524,6 @@ static void voice_render(Voice *v, float *out, int from, int to)
             }
             cursor_step(v, 0, gsi, gsf);
             cursor_step(v, 1, gsi, gsf);
-            v->goff++;
             v->cu += v->P;
         }
         float g = v->level * tvol;
@@ -902,7 +727,24 @@ static void restart_at(double t0)
 static void mix_block(float *out, int frames, int64_t start);
 
 /* the reverbs are built from the project's tracks: called when a project has been loaded (before playback) */
-void mixer_project_changed(void) { g_reinit = 1; }
+void mixer_project_changed(void)
+{
+#ifdef __vita__
+    audio_lock();
+#endif
+    mixer_reset();   /* no voice may hold on to a note while they are made anew */
+    notes_build();
+    g_reinit = 1;
+#ifdef __vita__
+    audio_unlock();
+#endif
+}
+
+void mixer_mix_wait(float *out, int frames, int64_t start)
+{
+    notes_wait(start, start + frames);
+    mixer_mix(out, frames, start);
+}
 
 void mixer_mix(float *out, int frames, int64_t start)
 {
@@ -975,8 +817,11 @@ void mixer_to_pcm(const float *mix, int16_t *o, int n)
 #include <psp2/kernel/threadmgr.h>
 
 #define BLOCK 1024
+#define WAIT_AHEAD (OUT_RATE / 2)   /* pitched sound to have before starting, and before going on after a wait */
 
 static volatile int g_audio_run, g_audio_play, g_audio_thid = -1;
+static volatile int g_audio_wait;           /* playing, but the pitched sound isn't there yet */
+int audio_waiting(void) { return g_audio_wait; }
 static Mutex g_amtx = { -1 };
 /* the clock is read by the scene builder every frame: publish it with a sequence lock (64-bit values on a 32-bit CPU) */
 static volatile uint32_t g_clk_seq;
@@ -1029,18 +874,26 @@ static int audio_thread(unsigned argc, void *argp)
     sceAudioOutSetVolume(port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
     float *mix = malloc(sizeof(float) * BLOCK * 2);
     int16_t *pcm[2] = { malloc(sizeof(int16_t) * BLOCK * 2), malloc(sizeof(int16_t) * BLOCK * 2) };
-    int cur = 0;
+    int cur = 0, was = 0;
     int64_t pos = 0;
     while (g_audio_run && mix && pcm[0] && pcm[1]) {
         mutex_lock(&g_amtx);
         int seeked = 0;
         if (g_seek_to >= 0) { pos = g_seek_to; g_seek_to = -1; mixer_reset(); seeked = 1; }
         int playing = g_audio_play;
+        if (seeked || playing) notes_position(pos);
+        if (playing && !notes_ready(pos, pos + (g_audio_wait || seeked || !was ? WAIT_AHEAD : BLOCK))) {
+            /* pitched sound that isn't made yet: hold the clock (and so the picture) until some is */
+            if (!g_audio_wait) { g_audio_wait = 1; if (was && !seeked) LOG("audio: waiting for pitched sound at %.2f s", (double)pos / OUT_RATE); }
+            playing = 0;
+        } else if (playing && g_audio_wait) { g_resume_hold = (float)((double)pos / OUT_RATE); g_audio_wait = 0; }
+        was = g_audio_play;
         if (playing) {
             uint64_t m0 = time_us();
             mixer_mix(mix, BLOCK, pos);
             load_note(time_us() - m0);
         }
+        if (!g_audio_play) g_audio_wait = 0;
         mutex_unlock(&g_amtx);
         int16_t *o = pcm[cur];
         if (playing) {
@@ -1122,7 +975,7 @@ double audio_time(void)
     clock_read(&written, &at);
     /* the block just handed over starts playing when the one before it ends: heard position = written - 2 blocks */
     double base = (double)(written - 2 * BLOCK) / OUT_RATE;
-    if (g_audio_play) {
+    if (g_audio_play && !g_audio_wait) {
         double dt = (double)(time_us() - at) / 1e6;
         if (dt > (double)BLOCK / OUT_RATE) dt = (double)BLOCK / OUT_RATE;
         base += dt;

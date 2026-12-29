@@ -275,7 +275,7 @@ static int mix_thread(unsigned argc, void *argp)
         if (X.quit) break;
         uint64_t t = time_us();
         int16_t *pcm = X.aud[X.mixed % NAUD];
-        mixer_mix(X.mix, AUD_FRAMES, X.mixed * AUD_FRAMES);
+        mixer_mix_wait(X.mix, AUD_FRAMES, X.mixed * AUD_FRAMES);
         mixer_to_pcm(X.mix, pcm, AUD_FRAMES * 2);
         X.mixed++;
         X.t_mix += time_us() - t;

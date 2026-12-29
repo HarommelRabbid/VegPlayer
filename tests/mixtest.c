@@ -6,6 +6,7 @@
 #include "common.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 Session g_s;
 Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "" };
 void log_printf(const char *fmt, ...) { (void)fmt; }
@@ -45,9 +46,11 @@ int main(void)
     p->tracks[0].kind = VEG_KIND_AUDIO; p->tracks[0].level = 1; p->tracks[0].first_event = 0; p->tracks[0].nevents = 6;
     p->duration = 6;
     mixer_init();
+    notes_free();
+    mixer_project_changed();
     int total = OUT_RATE * 6;
     float *out = malloc(sizeof(float) * 2 * total);
-    for (int s = 0; s < total; s += 1024) mixer_mix(out + 2 * s, total - s < 1024 ? total - s : 1024, s);
+    for (int s = 0; s < total; s += 1024) mixer_mix_wait(out + 2 * s, total - s < 1024 ? total - s : 1024, s);
     FILE *f = fopen(getenv("OUT") ? getenv("OUT") : "mix.raw", "wb");
     fwrite(out, sizeof(float), 2 * (size_t)total, f);
     fclose(f);

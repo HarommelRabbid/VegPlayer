@@ -13,3 +13,5 @@ tests/avitest
 tests/stretchq
 tests/aacpostest
 tests/framesel
+tests/mixbench
+tests/reverbtest

@@ -8,7 +8,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   endif()
 endif()
 
-project(VegPlayer C)
+project(VegPlayer C CXX)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "VegPlayer")
@@ -19,6 +19,10 @@ set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -ffast-math -mtune=cortex-a9 -mfpu=neon -std=gnu11")
+
+# Signalsmith Stretch (header-only C++, third_party/signalsmith)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -ffast-math -mtune=cortex-a9 -mfpu=neon -fno-exceptions -fno-rtti -w")
 
 add_executable(${PROJECT_NAME}
   src/main.c
@@ -37,6 +41,8 @@ add_executable(${PROJECT_NAME}
   src/prepare.c
   src/text.c
   src/mixer.c
+  src/notes.c
+  src/stretch.cpp
   src/scene.c
   src/export.c
   src/pfs.c
@@ -56,6 +62,8 @@ add_executable(${PROJECT_NAME}
 # shine (MP3 encoder): ARM mode so its fixed-point multiply macros use the ARM instructions
 file(GLOB SHINE_SRC third_party/shine/*.c)
 set_source_files_properties(${SHINE_SRC} PROPERTIES COMPILE_FLAGS "-marm -O3 -w")
+
+set_source_files_properties(src/stretch.cpp PROPERTIES COMPILE_FLAGS "-I${CMAKE_SOURCE_DIR}/third_party/signalsmith")
 
 # FreeType (also used by vita2d) reads the font files of ux0:data/vegplayer/fonts
 set_source_files_properties(src/text.c PROPERTIES COMPILE_FLAGS "-I${VITASDK}/arm-vita-eabi/include/freetype2")

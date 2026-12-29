@@ -70,7 +70,7 @@ static int export_thread(unsigned argc, void *argp)
     int64_t pos = 0;
     while (pos < total && !j->cancel) {
         int n = total - pos < chunk ? (int)(total - pos) : chunk;
-        mixer_mix(mix, n, pos);
+        mixer_mix_wait(mix, n, pos);
         if (n < chunk) memset(mix + n * 2, 0, sizeof(float) * (chunk - n) * 2);   /* the last MP3 frame: pad with silence */
         mixer_to_pcm(mix, pcm, chunk * 2);
         int ok;

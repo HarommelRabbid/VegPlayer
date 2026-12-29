@@ -10,20 +10,23 @@ vegdump: vegdump.c ../src/veg.c
 	$(CC) $(CFLAGS) $^ -lm -o $@
 mp4test: mp4test.c ../src/mp4.c ../src/avi.c
 	$(CC) $(CFLAGS) $^ -o $@
-mixtest: mixtest.c ../src/mixer.c
-	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lm -o $@
-mixbench: mixbench.c ../src/mixer.c
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lm -o $@
-reverbtest: reverbtest.c ../src/mixer.c
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lm -o $@
-pipetest: pipetest.c ../src/veg.c ../src/mixer.c ../src/scale.c
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lm -o $@
+mixtest: mixtest.c ../src/mixer.c ../src/notes.c stretch.o
+	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lstdc++ -lm -o $@
+mixbench: mixbench.c ../src/mixer.c ../src/notes.c stretch.o
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lstdc++ -lm -o $@
+reverbtest: reverbtest.c ../src/mixer.c ../src/notes.c stretch.o
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lstdc++ -lm -o $@
+pipetest: pipetest.c ../src/veg.c ../src/mixer.c ../src/scale.c ../src/notes.c stretch.o
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -idirafter $(VITAHEADERS) $^ -lstdc++ -lm -o $@
+
+stretch.o: ../src/stretch.cpp
+	$(CXX) -std=c++17 -O2 -ffast-math -fno-exceptions -fno-rtti -w -I../src -I../third_party/signalsmith -c $< -o $@
 
 clean:
 	rm -f vegdump mp4test mixtest mixbench reverbtest pipetest fxpreview stretchq mix.raw
 
-stretchq: stretchq.c ../src/mixer.c
-	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lm -o $@
+stretchq: stretchq.c ../src/mixer.c ../src/notes.c stretch.o
+	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -lstdc++ -lm -o $@
 
 avitest: avitest.c ../src/avi.c ../src/mp4.c ../src/swvideo.c ../src/scale.c
 	$(CC) $(CFLAGS) -idirafter $(VITAHEADERS) $^ -ljpeg -lm -o $@

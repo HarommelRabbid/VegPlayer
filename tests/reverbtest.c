@@ -8,6 +8,7 @@
 #include "common.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 Session g_s;
 Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "" };
 void log_printf(const char *fmt, ...) { (void)fmt; }
@@ -41,9 +42,11 @@ int main(void)
     int total = 48000 * 5;
     float *out = calloc((size_t)total * 2, sizeof(float));
     mixer_init();
+    notes_free();
+    mixer_project_changed();
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
-    for (int s0 = 0; s0 < total; s0 += 1024) mixer_mix(out + 2 * s0, total - s0 < 1024 ? total - s0 : 1024, s0);
+    for (int s0 = 0; s0 < total; s0 += 1024) mixer_mix_wait(out + 2 * s0, total - s0 < 1024 ? total - s0 : 1024, s0);
     clock_gettime(CLOCK_MONOTONIC, &b);
     double dt = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) * 1e-9;
     /* dry level = rms of the source; wet tail just after the burst */

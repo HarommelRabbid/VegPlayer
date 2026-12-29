@@ -11,6 +11,7 @@
 #include "common.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 Session g_s;
 Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "" };
 void log_printf(const char *fmt, ...) { (void)fmt; }
@@ -38,10 +39,12 @@ static float *render(int16_t *src, int method, double semis, double rate, int at
     ev.pitch_semis = semis; ev.stretch_attr = attr;
     p->duration = 2.0;
     mixer_init();
+    notes_free();
+    mixer_project_changed();
     int total = OUT_RATE * 2;
     float *out = malloc(sizeof(float) * 2 * total);
     double t0 = now();
-    for (int s = 0; s < total; s += 1024) mixer_mix(out + 2 * s, total - s < 1024 ? total - s : 1024, s);
+    for (int s = 0; s < total; s += 1024) mixer_mix_wait(out + 2 * s, total - s < 1024 ? total - s : 1024, s);
     *ns = (now() - t0) * 1e9 / total;
     *n_out = total;
     return out;

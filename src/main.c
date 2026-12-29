@@ -9,6 +9,7 @@
 #include "gpu.h"
 #include "media.h"
 #include "mixer.h"
+#include "notes.h"
 #include "export.h"
 #include "pfs.h"
 #include "text.h"
@@ -789,7 +790,7 @@ static void options_frame(void)
 {
     header("Options", "{LEFT}{RIGHT} change   {O} back");
     char rows[12][160];
-    static const char *STR[] = { "as in the project", "None (resample)", "Classic", "elastique (WSOLA approx.)" };
+    static const char *STR[] = { "as in the project", "None (resample)", "Classic", "elastique (Signalsmith)" };
     static const char *PSM[] = { "as in the project", "resample (speed + pitch)", "Classic (preserve duration)" };
     snprintf(rows[0], 160, "Audio stretch/pitch method:  %s", STR[g_cfg.force_stretch + 1]);
     snprintf(rows[1], 160, "Pitch Shift plug-in mode:  %s", PSM[g_cfg.pitch_plugin_mode + 1]);
@@ -1027,7 +1028,7 @@ static void play_frame(void)
         float prog = p->duration > 0 ? (float)(t / p->duration) : 0;
         vita2d_draw_rectangle(20, SCREEN_H - 50, SCREEN_W - 40, 6, RGBA8(80, 80, 90, 255));
         vita2d_draw_rectangle(20, SCREEN_H - 50, (SCREEN_W - 40) * fminf(prog, 1), 6, COL_ACCENT);
-        textf(20, SCREEN_H - 16, COL_TEXT, 0.85f, "%s  %d:%05.2f / %d:%05.2f", audio_playing() ? "PLAYING" : "PAUSED", (int)(t / 60), fmod(t, 60),
+        textf(20, SCREEN_H - 16, COL_TEXT, 0.85f, "%s  %d:%05.2f / %d:%05.2f", audio_waiting() ? "PREPARING PITCHES" : audio_playing() ? "PLAYING" : "PAUSED", (int)(t / 60), fmod(t, 60),
               (int)(p->duration / 60), fmod(p->duration, 60));
         {
             static const char *h = "{X} play/pause  {LEFT}{RIGHT} 1s  {L}{R} 5s  {UP}{DOWN} 10s  {T} tracks  {S} osd  {O} back";
@@ -1042,6 +1043,9 @@ static void play_frame(void)
         if (sc && sc->cpu_fx) snprintf(st + strlen(st), sizeof st - strlen(st), "  cpu-fx %d", sc->cpu_fx);
         snprintf(st + strlen(st), sizeof st - strlen(st), "  voices %d  audio %d%%  build %u us", mixer_active_voices(), audio_load_pct(),
                  sc ? (unsigned)sc->build_us : 0);
+        int nm, nt;
+        notes_status(&nm, &nt);
+        if (nm < nt) snprintf(st + strlen(st), sizeof st - strlen(st), "  pitches %d/%d", nm, nt);
         vita2d_draw_rectangle(0, 0, (float)(stext_text_width(g_font, 0.75f, st) + 16), 24, RGBA8(0, 0, 0, 150));
         textf(8, 18, g_fps >= 15 && audio_load_pct() < 80 ? COL_OK : COL_ERR, 0.75f, "%s", st);
     }
