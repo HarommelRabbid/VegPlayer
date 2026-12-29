@@ -31,15 +31,20 @@ struct Stretch {
     }
 };
 
-/* window and step, in seconds. The library's default (120 / 30 ms) sounds metallic slowed down, where each step has to guess
- * more of the sound: finer steps follow it better (error against a synthetic voice made at quarter speed: 4.9 -> 3.5 dB, at
- * twice the work). And it is longer than the 0.1 s notes of a fast melody: a shorter window suits those pitched up (+18
- * semitones: 5.3 -> 4.7 dB, same work). For long notes near the original speed the default is the closest to VEGAS */
-static void pick_window(double rate, double pitch, double seconds, double *block, double *hop)
+/* window and step, in seconds. Long windows keep the tones of music steady, short ones keep a voice's pulses sharp; fine
+ * steps help both when slowing down. Compared with VEGAS 17 (a chord at quarter speed) and with a synthetic voice made
+ * slow directly:
+ *  - below 0.4x one step is a wild guess, and the sound smears: three passes that each slow down a little, from a long
+ *    window to a short one (chord 6.8 -> 6.5 dB, voice 4.8 -> 3.4 dB against the library's default. Short windows in all
+ *    three are better for the voice, 2.5 dB, but worse for the chord, 7.6 dB: metallic);
+ *  - notes of a fast melody, 0.1 s long, are shorter than the default window: a shorter one when pitched up. */
+static void pick_window(double rate, double pitch, double seconds, int pass, int passes, double *block, double *hop)
 {
-    if (rate < 0.8) { *block = 0.08; *hop = 0.01; }
+    static const double SLOW[3][2] = { { 0.2, 0.025 }, { 0.12, 0.015 }, { 0.08, 0.01 } };
+    if (passes == 3) { *block = SLOW[pass][0]; *hop = SLOW[pass][1]; }
+    else if (rate < 0.8) { *block = 0.12; *hop = 0.015; }
     else if (pitch > 1.3 && seconds < 0.3) { *block = 0.08; *hop = 0.02; }
-    else { *block = 0.12; *hop = 0.03; }
+    else { *block = 0.12; *hop = 0.03; }   /* the library's default */
 }
 
 /* a pass reads the one before it: always the next frames */
@@ -51,7 +56,7 @@ static void read_pass(void *user, double, int n, float *const *ch)
     }
 }
 
-static Stretch *new_pass(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
+static Stretch *new_pass(int channels, double rate, double pitch, double seconds, int pass, int passes, StretchRead rd, void *user)
 {
     /* the library's vectors can't report a failed allocation here (no exceptions): see that there is room first */
     void *probe = malloc(channels > 1 ? 2400 * 1024 : 1400 * 1024);
@@ -61,21 +66,19 @@ static Stretch *new_pass(int channels, double rate, double pitch, double seconds
     if (!t) return NULL;
     t->ch = channels; t->rate = rate; t->rd = rd; t->user = user;
     double block, hop;
-    pick_window(rate, pitch, seconds, &block, &hop);
+    pick_window(rate, pitch, seconds, pass, passes, &block, &hop);
     t->s.configure(channels, (int)(SR * block), (int)(SR * hop));
     t->s.setTransposeFactor((float)pitch, (float)TONAL_HZ / SR);
     return t;
 }
 
-/* Much slower than half speed one step is a wild guess, and the sound smears and turns metallic. Three passes that each slow
- * down a little stay close to it (quarter speed: 3.5 -> 2.5 dB; Rubber Band's best engine gets 2.1) */
 extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
 {
     int n = rate < 0.4 ? 3 : 1;
     double r = n > 1 ? cbrt(rate) : rate;
     Stretch *t = NULL;
     for (int k = 0; k < n; k++) {
-        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, t ? read_pass : rd, t ? (void *)t : user);
+        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, k, n, t ? read_pass : rd, t ? (void *)t : user);
         if (!p) { stretch_free(t); return NULL; }
         p->prev = t;
         t = p;
