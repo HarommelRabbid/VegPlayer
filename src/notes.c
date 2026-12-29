@@ -420,7 +420,7 @@ void notes_build(void)
         g_slow = malloc(sizeof(Slow) * (size_t)(g_nnotes ? g_nnotes : 1));
         for (int k = 0; k < g_nnotes && g_slow; k++) {
             Note *n = &g_notes[k];
-            if (!stretch_is_slow(n->S)) continue;
+            if (!stretch_is_slow(n->S) || fabs(n->P - 1) < 1e-6) continue;     /* unpitched: four passes of its own */
             int w = 0;
             while (w < g_nslow && !(g_slow[w].ac == n->ac && fabs(g_slow[w].src0 - n->src0) < 4 && fabs(g_slow[w].S - n->S) < 1e-6)) w++;
             if (w == g_nslow) {

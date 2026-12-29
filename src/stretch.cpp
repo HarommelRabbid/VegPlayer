@@ -36,7 +36,7 @@ struct Stretch {
  * and 0.5x on test sounds and a real chord, and on real voices by what is left of their movement (smearing) and how much
  * the level of their tones flutters faster than the slowed source could (sounds metallic):
  *  - below 0.4x one step is a wild guess and flutters, whatever the window: three passes that each slow down a little
- *    (stretch_new), 80/20 ms. Longer windows there smear voices;
+ *    (stretch_new), 80/20 ms. Longer windows there smear voices. Four when only slowed: less flutter still, chosen by ear;
  *  - down to 0.4x one pass, 70/10 ms (50 ms is sharper but flutters);
  *  - notes of a fast melody, 0.1 s long, are shorter than the library's default window: a shorter one when pitched up. */
 #define SLOW_BLOCK 0.08
@@ -92,6 +92,16 @@ extern "C" Stretch *stretch_new_tail(int channels, double rate, double pitch, St
 
 extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
 {
+    if (stretch_is_slow(rate) && fabs(pitch - 1) < 1e-6) {     /* no pitch to share the work with: four passes */
+        Stretch *t = NULL;
+        for (int k = 0; k < 4; k++) {
+            Stretch *p = new_pass(channels, sqrt(sqrt(rate)), 1.0, SLOW_BLOCK, SLOW_HOP, t ? read_pass : rd, t ? (void *)t : user);
+            if (!p) { stretch_free(t); return NULL; }
+            p->prev = t;
+            t = p;
+        }
+        return t;
+    }
     if (stretch_is_slow(rate)) {
         Stretch *h = stretch_new_head(channels, rate, rd, user);
         Stretch *t = h ? stretch_new_tail(channels, rate, pitch, read_pass, h) : NULL;

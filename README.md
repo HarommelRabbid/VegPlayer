@@ -171,7 +171,7 @@ Japanese typed in the old 8-bit way (Shift-JIS `\'xx` codes).
     second at a time, by three low-priority threads, from the moment the sound is decoded on (`src/notes.c`), and kept in memory while the
     project is open. If a piece isn't there in time, playback waits for it ("PREPARING PITCHES"); an export always waits.
     Slowed-down sound gets finer steps and shorter windows (below 0.4x: three passes, the first two shared by all pitches
-    of the same slow sound) and short high notes a shorter window than the library's
+    of the same slow sound; four when it is only slowed) and short high notes a shorter window than the library's
     default (`src/stretch.cpp`). Its FFTs run on [PFFFT](https://bitbucket.org/jpommier/pffft/) (NEON, `third_party/pffft`).
     The log's "notes:" lines tell how long it took. Clicks land within 0.5 ms of their time from 0.5x to 2x speed
     (`tests/stretchq` measures purity, attacks and level).
