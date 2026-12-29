@@ -32,17 +32,16 @@ struct Stretch {
 };
 
 /* window and step, in seconds. Long windows keep the tones of music steady, short ones keep a voice's pulses sharp; fine
- * steps help both when slowing down. Compared with VEGAS 17 (a chord at quarter speed) and with a synthetic voice made
- * slow directly:
- *  - below 0.4x one step is a wild guess, and the sound smears: three passes that each slow down a little, from a long
- *    window to a short one (chord 6.8 -> 6.5 dB, voice 4.8 -> 3.4 dB against the library's default. Short windows in all
- *    three are better for the voice, 2.5 dB, but worse for the chord, 7.6 dB: metallic);
- *  - notes of a fast melody, 0.1 s long, are shorter than the default window: a shorter one when pitched up. */
-static void pick_window(double rate, double pitch, double seconds, int pass, int passes, double *block, double *hop)
+ * steps help both when slowing down. Chosen by comparing with VEGAS 17's elastique (Pro and Efficient) at 0.25x and 0.5x:
+ * a tone, clicks, a chord, a voice and drums (tests' pitch_test.wav), and a real chord at 0.25x:
+ *  - below 0.4x one step is a wild guess: three passes that each slow down a little (stretch_new). VEGAS smears hits there
+ *    too (a click comes out about 80 ms wide), so attacks need no special care;
+ *  - down to 0.4x a short window is the closest on every sound;
+ *  - notes of a fast melody, 0.1 s long, are shorter than the library's default window: a shorter one when pitched up. */
+static void pick_window(double rate, double pitch, double seconds, int passes, double *block, double *hop)
 {
-    static const double SLOW[3][2] = { { 0.2, 0.025 }, { 0.12, 0.015 }, { 0.08, 0.01 } };
-    if (passes == 3) { *block = SLOW[pass][0]; *hop = SLOW[pass][1]; }
-    else if (rate < 0.8) { *block = 0.12; *hop = 0.015; }
+    if (passes > 1) { *block = 0.16; *hop = 0.02; }
+    else if (rate < 0.8) { *block = 0.08; *hop = 0.01; }
     else if (pitch > 1.3 && seconds < 0.3) { *block = 0.08; *hop = 0.02; }
     else { *block = 0.12; *hop = 0.03; }   /* the library's default */
 }
@@ -56,7 +55,7 @@ static void read_pass(void *user, double, int n, float *const *ch)
     }
 }
 
-static Stretch *new_pass(int channels, double rate, double pitch, double seconds, int pass, int passes, StretchRead rd, void *user)
+static Stretch *new_pass(int channels, double rate, double pitch, double seconds, int passes, StretchRead rd, void *user)
 {
     /* the library's vectors can't report a failed allocation here (no exceptions): see that there is room first */
     void *probe = malloc(channels > 1 ? 2400 * 1024 : 1400 * 1024);
@@ -66,7 +65,7 @@ static Stretch *new_pass(int channels, double rate, double pitch, double seconds
     if (!t) return NULL;
     t->ch = channels; t->rate = rate; t->rd = rd; t->user = user;
     double block, hop;
-    pick_window(rate, pitch, seconds, pass, passes, &block, &hop);
+    pick_window(rate, pitch, seconds, passes, &block, &hop);
     t->s.configure(channels, (int)(SR * block), (int)(SR * hop));
     t->s.setTransposeFactor((float)pitch, (float)TONAL_HZ / SR);
     return t;
@@ -78,7 +77,7 @@ extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double 
     double r = n > 1 ? cbrt(rate) : rate;
     Stretch *t = NULL;
     for (int k = 0; k < n; k++) {
-        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, k, n, t ? read_pass : rd, t ? (void *)t : user);
+        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, n, t ? read_pass : rd, t ? (void *)t : user);
         if (!p) { stretch_free(t); return NULL; }
         p->prev = t;
         t = p;
