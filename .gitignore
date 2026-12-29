@@ -15,3 +15,4 @@ tests/aacpostest
 tests/framesel
 tests/mixbench
 tests/reverbtest
+tests/reverb.raw
