@@ -43,6 +43,7 @@ add_executable(${PROJECT_NAME}
   src/mixer.c
   src/notes.c
   src/stretch.cpp
+  third_party/pffft/pffft.c
   src/scene.c
   src/export.c
   src/pfs.c
@@ -63,7 +64,9 @@ add_executable(${PROJECT_NAME}
 file(GLOB SHINE_SRC third_party/shine/*.c)
 set_source_files_properties(${SHINE_SRC} PROPERTIES COMPILE_FLAGS "-marm -O3 -w")
 
-set_source_files_properties(src/stretch.cpp PROPERTIES COMPILE_FLAGS "-I${CMAKE_SOURCE_DIR}/third_party/signalsmith")
+set_source_files_properties(src/stretch.cpp PROPERTIES COMPILE_FLAGS "-I${CMAKE_SOURCE_DIR}/third_party/signalsmith -I${CMAKE_SOURCE_DIR}/third_party/pffft -DSIGNALSMITH_USE_PFFFT")
+# its FFT: PFFFT (BSD), written for NEON
+set_source_files_properties(third_party/pffft/pffft.c PROPERTIES COMPILE_FLAGS "-marm -O3 -w")
 
 # FreeType (also used by vita2d) reads the font files of ux0:data/vegplayer/fonts
 set_source_files_properties(src/text.c PROPERTIES COMPILE_FLAGS "-I${VITASDK}/arm-vita-eabi/include/freetype2")

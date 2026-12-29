@@ -18,8 +18,9 @@ struct Stretch {
     double rd_pos;           /* source frames handed over so far */
     StretchRead rd;
     void *user;
+    Stretch *prev;           /* very slow: the pass before this one, which this one reads */
     std::vector<float> in[2];
-    Stretch() : s(1), started(0), done(0), rd_pos(0) {}   /* a fixed seed: the same sound every time */
+    Stretch() : s(1), started(0), done(0), rd_pos(0), prev(NULL) {}   /* a fixed seed: the same sound every time */
 
     void feed(int n)
     {
@@ -41,7 +42,16 @@ static void pick_window(double rate, double pitch, double seconds, double *block
     else { *block = 0.12; *hop = 0.03; }
 }
 
-extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
+/* a pass reads the one before it: always the next frames */
+static void read_pass(void *user, double, int n, float *const *ch)
+{
+    for (int k = 0; k < n; k += STRETCH_MAX) {
+        float *o[2] = { ch[0] + k, ch[1] + k };
+        stretch_render((Stretch *)user, o, n - k < STRETCH_MAX ? n - k : STRETCH_MAX);
+    }
+}
+
+static Stretch *new_pass(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
 {
     /* the library's vectors can't report a failed allocation here (no exceptions): see that there is room first */
     void *probe = malloc(channels > 1 ? 2400 * 1024 : 1400 * 1024);
@@ -54,6 +64,22 @@ extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double 
     pick_window(rate, pitch, seconds, &block, &hop);
     t->s.configure(channels, (int)(SR * block), (int)(SR * hop));
     t->s.setTransposeFactor((float)pitch, (float)TONAL_HZ / SR);
+    return t;
+}
+
+/* Much slower than half speed one step is a wild guess, and the sound smears and turns metallic. Three passes that each slow
+ * down a little stay close to it (quarter speed: 3.5 -> 2.5 dB; Rubber Band's best engine gets 2.1) */
+extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
+{
+    int n = rate < 0.4 ? 3 : 1;
+    double r = n > 1 ? cbrt(rate) : rate;
+    Stretch *t = NULL;
+    for (int k = 0; k < n; k++) {
+        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, t ? read_pass : rd, t ? (void *)t : user);
+        if (!p) { stretch_free(t); return NULL; }
+        p->prev = t;
+        t = p;
+    }
     return t;
 }
 
@@ -78,4 +104,7 @@ extern "C" void stretch_render(Stretch *t, float *const *out, int n)
     t->s.process(p, k, out, n);
 }
 
-extern "C" void stretch_free(Stretch *t) { delete t; }
+extern "C" void stretch_free(Stretch *t)
+{
+    while (t) { Stretch *p = t->prev; delete t; t = p; }
+}
