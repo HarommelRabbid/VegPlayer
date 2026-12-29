@@ -23,7 +23,6 @@ typedef struct {
     int16_t *pcm;
     volatile int32_t ready;
     int chans, segc, failed;
-    int steady;              /* 0: not looked at yet, -1: it moves, and the notes do without this */
     Stretch *st;
     Mutex mtx;               /* held by the worker that makes the next piece */
 } Slow;
@@ -211,30 +210,14 @@ static void slow_read(void *user, double pos, int cnt, float *const *ch)
 /* the note's stretcher; NULL: no memory */
 static Stretch *note_open(Note *n)
 {
-    int steady = 1;
-    if (n->slow >= 0) {
-        Slow *w = &g_slow[n->slow];
-        WLOCK(w);
-        if (!w->steady) {
-            double secs = (w->frames - OUT_RATE / 2) * stretch_head_rate(w->S) / OUT_RATE;
-            w->chans = is_mono(w->ac, w->src0, stretch_head_rate(w->S), w->frames) ? 1 : 2;
-            w->steady = stretch_is_steady(w->chans, secs, slow_src, w) ? 1 : -1;
-            LOG("notes: %.3fx from %.2f s: %s", w->S, w->src0 / w->ac->rate, w->steady > 0 ? "steady, three passes" : "it moves, one short pass");
-        }
-        steady = w->steady > 0;
-        WUNLOCK(w);
-        if (!steady) n->slow = -1;       /* one pass, straight from the source */
-    } else if (n->S < STRETCH_ASK) {
-        n->chans = 2;
-        steady = stretch_is_steady(2, n->frames * n->S / OUT_RATE, note_read, n);
-    }
     if (n->slow < 0) {
         n->chans = is_mono(n->ac, n->src0, n->S, n->frames) ? 1 : 2;
-        return stretch_new(n->chans, n->S, n->P, (double)n->frames / OUT_RATE, steady, note_read, n);
+        return stretch_new(n->chans, n->S, n->P, (double)n->frames / OUT_RATE, note_read, n);
     }
     Slow *w = &g_slow[n->slow];
     WLOCK(w);
     if (!w->pcm && !w->failed) {
+        w->chans = is_mono(w->ac, w->src0, stretch_head_rate(w->S), w->frames) ? 1 : 2;
         w->pcm = malloc((size_t)w->frames * 4);
         if (w->pcm) w->st = stretch_new_head(w->chans, w->S, slow_src, w);
         if (!w->st) w->failed = 1;
