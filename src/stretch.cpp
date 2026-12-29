@@ -8,8 +8,6 @@
 #include "signalsmith-stretch.h"
 
 #define SR 48000
-#define BLOCK_S 0.12     /* the library's default preset: 120 ms windows, one every 30 ms */
-#define HOP_S 0.03
 #define TONAL_HZ 8000    /* above this the spectrum is moved in one piece, not peak by peak: crisper highs */
 
 struct Stretch {
@@ -32,7 +30,18 @@ struct Stretch {
     }
 };
 
-extern "C" Stretch *stretch_new(int channels, double rate, double pitch, StretchRead rd, void *user)
+/* window and step, in seconds. The library's default (120 / 30 ms) sounds metallic slowed down, where each step has to guess
+ * more of the sound: finer steps follow it better (error against a synthetic voice made at quarter speed: 4.9 -> 3.5 dB, at
+ * twice the work). And it is longer than the 0.1 s notes of a fast melody: a shorter window suits those pitched up (+18
+ * semitones: 5.3 -> 4.7 dB, same work). For long notes near the original speed the default is the closest to VEGAS */
+static void pick_window(double rate, double pitch, double seconds, double *block, double *hop)
+{
+    if (rate < 0.8) { *block = 0.08; *hop = 0.01; }
+    else if (pitch > 1.3 && seconds < 0.3) { *block = 0.08; *hop = 0.02; }
+    else { *block = 0.12; *hop = 0.03; }
+}
+
+extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user)
 {
     /* the library's vectors can't report a failed allocation here (no exceptions): see that there is room first */
     void *probe = malloc(channels > 1 ? 2400 * 1024 : 1400 * 1024);
@@ -41,7 +50,9 @@ extern "C" Stretch *stretch_new(int channels, double rate, double pitch, Stretch
     Stretch *t = new (std::nothrow) Stretch;
     if (!t) return NULL;
     t->ch = channels; t->rate = rate; t->rd = rd; t->user = user;
-    t->s.configure(channels, (int)(SR * BLOCK_S), (int)(SR * HOP_S));
+    double block, hop;
+    pick_window(rate, pitch, seconds, &block, &hop);
+    t->s.configure(channels, (int)(SR * block), (int)(SR * hop));
     t->s.setTransposeFactor((float)pitch, (float)TONAL_HZ / SR);
     return t;
 }

@@ -173,7 +173,7 @@ static int notes_step(double limit)
     if (!n->pcm) n->pcm = malloc((size_t)n->frames * 4);
     if (!n->st && n->pcm) {
         n->chans = note_is_mono(n) ? 1 : 2;
-        n->st = stretch_new(n->chans, n->S, n->P, note_read, n);
+        n->st = stretch_new(n->chans, n->S, n->P, (double)n->frames / OUT_RATE, note_read, n);
     }
     if (!buf || !n->pcm || !n->st) bad = 1;
     else {

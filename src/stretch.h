@@ -12,8 +12,9 @@ typedef struct Stretch Stretch;
 /* writes n frames from source frame pos on (48 kHz timeline, pos counts from the sound's start) into ch[0], ch[1] */
 typedef void (*StretchRead)(void *user, double pos, int n, float *const *ch);
 
-/* channels 1 or 2; rate: source frames read per output frame (speed); pitch: frequency factor. NULL: out of memory */
-Stretch *stretch_new(int channels, double rate, double pitch, StretchRead rd, void *user);
+/* channels 1 or 2; rate: source frames read per output frame (speed); pitch: frequency factor;
+ * seconds: how long the sound will be. NULL: out of memory */
+Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user);
 /* the next n (<= STRETCH_MAX) output frames; the first call's first frame is the sound's first */
 void stretch_render(Stretch *s, float *const *out, int n);
 void stretch_free(Stretch *s);
