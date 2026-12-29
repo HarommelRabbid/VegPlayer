@@ -368,6 +368,7 @@ static int audio_job(int i)
     return res;
 }
 
+static int g_audio_left;   /* audio workers still running */
 static int audio_worker(unsigned argc, void *argp)
 {
     (void)argc; (void)argp;
@@ -385,6 +386,8 @@ static int audio_worker(unsigned argc, void *argp)
         if (i >= g_s.proj.nmedia) break;
         audio_job(i);
     }
+    /* all sound is there: start on the pitched notes while the video still loads */
+    if (__atomic_sub_fetch(&g_audio_left, 1, __ATOMIC_SEQ_CST) == 0 && !g_prep.cancel) notes_build();
     __atomic_sub_fetch(&g_workers_left, 1, __ATOMIC_SEQ_CST);
     return 0;
 }
@@ -616,6 +619,7 @@ int prepare_start(void)
     adec_global_init();
     g_ajob_next = 0;
     g_workers_left = 3;
+    g_audio_left = 2;
     g_threads[0] = thread_start("vp_vdec", video_worker, NULL, 0x10000100, 256 * 1024, 0x10000);   /* core 0 */
     g_threads[1] = thread_start("vp_adec0", audio_worker, NULL, 0x10000100, 256 * 1024, 0x20000);  /* core 1 */
     g_threads[2] = thread_start("vp_adec1", audio_worker, NULL, 0x10000100, 256 * 1024, 0x40000);  /* core 2 */

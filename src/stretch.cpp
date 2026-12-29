@@ -38,10 +38,10 @@ struct Stretch {
  *    too (a click comes out about 80 ms wide), so attacks need no special care;
  *  - down to 0.4x a short window is the closest on every sound;
  *  - notes of a fast melody, 0.1 s long, are shorter than the library's default window: a shorter one when pitched up. */
-static void pick_window(double rate, double pitch, double seconds, int passes, double *block, double *hop)
+static void pick_window(double rate, double pitch, double seconds, int passes, int last, double *block, double *hop)
 {
-    if (passes > 1) { *block = 0.16; *hop = 0.02; }
-    else if (rate < 0.8) { *block = 0.08; *hop = 0.01; }
+    if (passes > 1) { *block = 0.16; *hop = last ? 0.16 / 6 : 0.02; }   /* the last pass is half the work: coarser there */
+    else if (rate < 0.8) { *block = 0.07; *hop = 0.01; }
     else if (pitch > 1.3 && seconds < 0.3) { *block = 0.08; *hop = 0.02; }
     else { *block = 0.12; *hop = 0.03; }   /* the library's default */
 }
@@ -55,7 +55,7 @@ static void read_pass(void *user, double, int n, float *const *ch)
     }
 }
 
-static Stretch *new_pass(int channels, double rate, double pitch, double seconds, int passes, StretchRead rd, void *user)
+static Stretch *new_pass(int channels, double rate, double pitch, double seconds, int passes, int last, StretchRead rd, void *user)
 {
     /* the library's vectors can't report a failed allocation here (no exceptions): see that there is room first */
     void *probe = malloc(channels > 1 ? 2400 * 1024 : 1400 * 1024);
@@ -65,7 +65,7 @@ static Stretch *new_pass(int channels, double rate, double pitch, double seconds
     if (!t) return NULL;
     t->ch = channels; t->rate = rate; t->rd = rd; t->user = user;
     double block, hop;
-    pick_window(rate, pitch, seconds, passes, &block, &hop);
+    pick_window(rate, pitch, seconds, passes, last, &block, &hop);
     t->s.configure(channels, (int)(SR * block), (int)(SR * hop));
     t->s.setTransposeFactor((float)pitch, (float)TONAL_HZ / SR);
     return t;
@@ -77,7 +77,7 @@ extern "C" Stretch *stretch_new(int channels, double rate, double pitch, double 
     double r = n > 1 ? cbrt(rate) : rate;
     Stretch *t = NULL;
     for (int k = 0; k < n; k++) {
-        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, n, t ? read_pass : rd, t ? (void *)t : user);
+        Stretch *p = new_pass(channels, r, k == n - 1 ? pitch : 1.0, seconds, n, k == n - 1, t ? read_pass : rd, t ? (void *)t : user);
         if (!p) { stretch_free(t); return NULL; }
         p->prev = t;
         t = p;

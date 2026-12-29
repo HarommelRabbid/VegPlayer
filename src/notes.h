@@ -16,7 +16,8 @@ typedef struct { double S, P; int mode, attr; } EventPitch;
 void event_pitch(int event, EventPitch *ep);
 double event_vibrato_reach(const VegEvent *e, const VegTrack *t);
 
-void notes_build(void);          /* find the project's notes (again, if the options changed them) and start the workers */
+void notes_build(void);          /* find the project's notes (again, if the options changed them) and start the workers:
+                                  * as soon as its sound is decoded, so they get ahead while the video still loads */
 void notes_free(void);           /* stop the workers, free everything (before the project's sound is freed) */
 Note *note_of(int event);        /* the event's note, or NULL (it has none, or there was no memory for it) */
 int note_frames(const Note *n, const int16_t **pcm);   /* frames ready so far (stereo) */

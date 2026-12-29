@@ -11,7 +11,7 @@
 
 #define PIECE 4096           /* frames made at a time */
 #define MAX_OPEN 14          /* notes in the making at once (about 1 MB each) */
-#define WORKERS 2
+#define WORKERS 3
 
 typedef struct { int64_t start; int32_t len, track; double reach; } Use;   /* an event that plays the note (timeline frames) */
 struct Note {
@@ -40,7 +40,7 @@ static double g_cpu, g_made; /* seconds of work / of sound, for the log */
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 static Mutex g_mtx = { -1 };
-static int g_th[WORKERS] = { -1, -1 };
+static int g_th[WORKERS] = { -1, -1, -1 };
 static volatile int g_run;
 #define LOCK() mutex_lock(&g_mtx)
 #define UNLOCK() mutex_unlock(&g_mtx)
@@ -328,12 +328,13 @@ void notes_build(void)
     } else g_nnotes = 0;
     free(order);
     if (!g_nnotes) return;
+    g_pos = 0;
     LOG("notes: %d events play %d different pitched or stretched sounds, %.1f s, %.1f MB", nu, g_nnotes, sec, sec * OUT_RATE * 4 / 1048576);
 #ifdef __vita__
     if (g_mtx.id < 0) mutex_init(&g_mtx, "vp_notes");
     g_run = 1;
     /* behind everything else on the cores the picture and the sound leave time on */
-    static const int CORE[WORKERS] = { 0x40000, 0x20000 };
+    static const int CORE[WORKERS] = { 0x40000, 0x20000, 0x10000 };
     for (int i = 0; i < WORKERS; i++) g_th[i] = thread_start("vp_notes", worker, NULL, 180, 64 * 1024, CORE[i]);
 #endif
 }
