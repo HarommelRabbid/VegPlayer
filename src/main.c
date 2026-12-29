@@ -789,7 +789,7 @@ static const int CACHE_OPTS[] = { 0, 64, 96, 128, 176, 224 };
 static void options_frame(void)
 {
     header("Options", "{LEFT}{RIGHT} change   {O} back");
-    char rows[12][160];
+    char rows[13][160];
     static const char *STR[] = { "as in the project", "None (resample)", "Classic", "elastique (Signalsmith)" };
     static const char *PSM[] = { "as in the project", "resample (speed + pitch)", "Classic (preserve duration)" };
     snprintf(rows[0], 160, "Audio stretch/pitch method:  %s", STR[g_cfg.force_stretch + 1]);
@@ -805,14 +805,15 @@ static void options_frame(void)
     snprintf(rows[9], 160, "Reverb (audio track FX):  %s", g_cfg.reverb ? "on" : "off");
     snprintf(rows[10], 160, "AAC sound placed by the file's timestamps:  %s", g_cfg.aac_times ? "on" : "off (packets one after another)");
     snprintf(rows[11], 160, "Blur quality:  %s", g_cfg.blur_full ? "best" : "faster");
-    for (int i = 0; i < 12; i++) {
+    snprintf(rows[12], 160, "Attacks in slowed-down sound:  %s", g_cfg.sharp_hits ? "sharp (sharper than VEGAS)" : "as in VEGAS");
+    for (int i = 0; i < 13; i++) {
         int y = 54 + i * 26;
         if (i == g_osel) vita2d_draw_rectangle(10, y, SCREEN_W - 20, 24, COL_SEL);
         text(24, y + 18, COL_TEXT, 0.85f, rows[i]);
     }
-    text(24, 392, COL_DIM, 0.8f, "The Vegas methods are reverse-engineered: if a project sounds wrong, try forcing them here.");
-    text(24, 416, COL_DIM, 0.8f, "Audio changes apply immediately; the cache budget, frame copies and AAC placement at the next prepare.");
-    list_nav(&g_osel, 12, 12);
+    text(24, 416, COL_DIM, 0.8f, "The Vegas methods are reverse-engineered: if a project sounds wrong, try forcing them here.");
+    text(24, 440, COL_DIM, 0.8f, "Audio changes apply immediately; the cache budget, frame copies and AAC placement at the next prepare.");
+    list_nav(&g_osel, 13, 13);
     int d = (g_repeat & SCE_CTRL_RIGHT) ? 1 : (g_repeat & SCE_CTRL_LEFT) ? -1 : (g_pressed & SCE_CTRL_CROSS) ? 1 : 0;
     if (d) {
         switch (g_osel) {
@@ -835,6 +836,7 @@ static void options_frame(void)
         case 9: g_cfg.reverb ^= 1; mixer_reset(); break;
         case 10: g_cfg.aac_times ^= 1; g_s.prepared = 0; break;
         case 11: g_cfg.blur_full ^= 1; break;
+        case 12: g_cfg.sharp_hits ^= 1; break;
         }
         config_save();
         if (g_osel <= 2) mixer_reset();

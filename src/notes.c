@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define SLOWED 0.8           /* speed below which the option "sharp_hits" counts */
 #define PIECE 4096           /* frames made at a time */
 #define MAX_OPEN 14          /* notes in the making at once (about 1 MB each) */
 #define WORKERS 3
@@ -49,6 +50,7 @@ static int *g_ev_note;       /* per event: its note or -1 */
 static int g_nev;
 static volatile int g_unfinished;
 static int g_built_fs, g_built_pm;
+static int g_built_sh = -9;                     /* and their sharp_hits */
 static const void *g_built_for;
 static volatile int32_t g_pos;
 static double g_cpu, g_made; /* seconds of work / of sound, for the log */
@@ -210,6 +212,11 @@ static void slow_read(void *user, double pos, int cnt, float *const *ch)
 /* the note's stretcher; NULL: no memory */
 static Stretch *note_open(Note *n)
 {
+    if (g_cfg.sharp_hits && n->S < SLOWED) {        /* on its own: the shared part would be without the cuts */
+        n->chans = is_mono(n->ac, n->src0, n->S, n->frames) ? 1 : 2;
+        Stretch *st = stretch_new_hits(n->chans, n->S, n->P, (double)n->frames / OUT_RATE, note_read, n);
+        if (st) return st;
+    }
     if (n->slow < 0) {
         n->chans = is_mono(n->ac, n->src0, n->S, n->frames) ? 1 : 2;
         return stretch_new(n->chans, n->S, n->P, (double)n->frames / OUT_RATE, note_read, n);
@@ -369,10 +376,10 @@ static int cmp_order(const void *a, const void *b)
 void notes_build(void)
 {
     VegProject *p = &g_s.proj;
-    if (g_built_for == p->events && p->events && g_built_fs == g_cfg.force_stretch && g_built_pm == g_cfg.pitch_plugin_mode) return;
+    if (g_built_for == p->events && p->events && g_built_fs == g_cfg.force_stretch && g_built_pm == g_cfg.pitch_plugin_mode && g_built_sh == g_cfg.sharp_hits) return;
     notes_free();
     if (!p->nevents || !g_s.m) return;
-    g_built_for = p->events; g_built_fs = g_cfg.force_stretch; g_built_pm = g_cfg.pitch_plugin_mode;
+    g_built_for = p->events; g_built_fs = g_cfg.force_stretch; g_built_pm = g_cfg.pitch_plugin_mode; g_built_sh = g_cfg.sharp_hits;
     g_ev_note = malloc(sizeof(int) * (size_t)p->nevents);
     int *order = malloc(sizeof(int) * (size_t)p->nevents), nu = 0, cap = 0;
     if (!g_ev_note || !order) { free(order); return; }

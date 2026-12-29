@@ -15,6 +15,9 @@ typedef void (*StretchRead)(void *user, double pos, int n, float *const *ch);
 /* channels 1 or 2; rate: source frames read per output frame (speed); pitch: frequency factor;
  * seconds: how long the sound will be. NULL: out of memory */
 Stretch *stretch_new(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user);
+/* the same, started anew at every hit of the sound, which keeps their attacks sharp. NULL when it has none (or no memory).
+ * rd is called with any pos */
+Stretch *stretch_new_hits(int channels, double rate, double pitch, double seconds, StretchRead rd, void *user);
 /* Much slowed down (stretch_is_slow) the work is mostly in a head that doesn't depend on the pitch: made once, it serves
  * every pitch of the same slow sound. The head reads the source and slows it to stretch_head_rate(rate); the tail reads the
  * head's output and does the rest. rate: the whole one, both times. stretch_new does both in one */

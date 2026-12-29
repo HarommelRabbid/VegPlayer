@@ -228,6 +228,8 @@ The format is reverse-engineered; these offsets came from comparing three Sparta
 | Fade curves | event @0x74 (in) / @0x78 (out): 1 Linear, 2 Fast, −2 Slow, 4 Smooth, −4 Sharp | codes match Vegas's defaults (audio 2/−2, video 4); which word is in/out **guessed** |
 
 Options can override the guessed parts (stretch method, Pitch Shift mode, event level) if a project sounds wrong.
+"Attacks in slowed-down sound" (off by default) starts slowed-down sound (below 0.8x) anew at every hit: sharper attacks than
+elastique Efficient's, close to elastique Pro's at 0.5x. The projects seen so far use Efficient.
 
 ## Text
 

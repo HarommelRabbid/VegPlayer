@@ -13,7 +13,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
-Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "", 1, 1 };
+Config g_cfg = { -1, -1, 1, 1, 0, 1, 1, 0, 1, 1, "", 1, 1, 0 };
 
 static SceUID g_log_mutex = -1;
 
@@ -201,6 +201,7 @@ void config_load(void)
         else if (!strcmp(line, "reverb")) g_cfg.reverb = atoi(eq);
         else if (!strcmp(line, "aac_times")) g_cfg.aac_times = atoi(eq);
         else if (!strcmp(line, "blur_full")) g_cfg.blur_full = atoi(eq);
+        else if (!strcmp(line, "sharp_hits")) g_cfg.sharp_hits = atoi(eq);
         else if (!strcmp(line, "last_dir")) snprintf(g_cfg.last_dir, sizeof g_cfg.last_dir, "%s", eq);
     }
     fclose(f);
@@ -211,8 +212,8 @@ void config_save(void)
     mkdir_p(APP_DIR);
     FILE *f = fopen(APP_CFG, "w");
     if (!f) return;
-    fprintf(f, "force_stretch=%d\npitch_plugin_mode=%d\napply_event_level=%d\nshow_fps=%d\ncache_mb=%d\ncompositing_guess=%d\ntm_follow_source=%d\nsmall_copies=%d\ntm_fx=%d\nreverb=%d\naac_times=%d\nblur_full=%d\nlast_dir=%s\n",
+    fprintf(f, "force_stretch=%d\npitch_plugin_mode=%d\napply_event_level=%d\nshow_fps=%d\ncache_mb=%d\ncompositing_guess=%d\ntm_follow_source=%d\nsmall_copies=%d\ntm_fx=%d\nreverb=%d\naac_times=%d\nblur_full=%d\nsharp_hits=%d\nlast_dir=%s\n",
             g_cfg.force_stretch, g_cfg.pitch_plugin_mode, g_cfg.apply_event_level, g_cfg.show_fps, g_cfg.cache_mb,
-            g_cfg.compositing_guess, g_cfg.tm_follow_source, g_cfg.small_copies, g_cfg.tm_fx, g_cfg.reverb, g_cfg.aac_times, g_cfg.blur_full, g_cfg.last_dir);
+            g_cfg.compositing_guess, g_cfg.tm_follow_source, g_cfg.small_copies, g_cfg.tm_fx, g_cfg.reverb, g_cfg.aac_times, g_cfg.blur_full, g_cfg.sharp_hits, g_cfg.last_dir);
     fclose(f);
 }
