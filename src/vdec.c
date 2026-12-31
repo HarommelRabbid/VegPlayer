@@ -89,16 +89,24 @@ static void m4v_lib_init(int w, int h)
     if (r >= 0) g_m4v_inited = 1;
 }
 
-int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v)
+static int g_per_file;     /* the library is set up anew for each source (no size it takes holds them all) */
+
+static void avc_lib_close(void)
 {
-    if (g_vdec_inited) return 0;
-    sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);   /* not required on every firmware; harmless */
+    if (g_vdec_inited) sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
+    g_vdec_inited = 0;
+}
+
+/* AVC library for pictures up to w x h with this many references. It takes about 18000 macroblocks of pictures in all
+ * (1280x720 with 5, 832x1088 with 5; measured by others over every size) and refuses more as an invalid parameter. */
+static int avc_lib_open(int w, int h, int refs)
+{
     SceVideodecQueryInitInfoHwAvcdec init;
     memset(&init, 0, sizeof init);
     init.size = sizeof init;
-    init.horizontal = (uint32_t)ALIGN16(max_w);
-    init.vertical = (uint32_t)ALIGN16(max_h);
-    init.numOfRefFrames = (uint32_t)max_refs;
+    init.horizontal = (uint32_t)ALIGN16(w);
+    init.vertical = (uint32_t)ALIGN16(h);
+    init.numOfRefFrames = (uint32_t)refs;
     init.numOfStreams = 1;
     int r = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
     if (r < 0) {
@@ -106,34 +114,90 @@ int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v)
         memset(&fm, 0, sizeof fm);
         fm.size = sizeof fm;
         sceKernelGetFreeMemorySize(&fm);
-        LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) failed 0x%08X (contiguous memory free: %d KB)", max_w, max_h, max_refs, r,
-            fm.size_phycont >> 10);
+        LOG("vdec: sceVideodecInitLibrary(%dx%d, refs %d) refused: 0x%08X (contiguous memory free: %d KB)", w, h, refs, r, fm.size_phycont >> 10);
         return r;
     }
     g_vdec_inited = 1;
-    g_max_w = (int)init.horizontal; g_max_h = (int)init.vertical; g_max_refs = max_refs;
+    g_max_w = ALIGN16(w); g_max_h = ALIGN16(h); g_max_refs = refs;
+    return 0;
+}
 
+/* work memory a decoder of the library's size needs */
+static int avc_mem(size_t *out)
+{
     SceAvcdecQueryDecoderInfo q;
     memset(&q, 0, sizeof q);
-    q.horizontal = init.horizontal; q.vertical = init.vertical; q.numOfRefFrames = init.numOfRefFrames;
+    q.horizontal = (uint32_t)g_max_w; q.vertical = (uint32_t)g_max_h; q.numOfRefFrames = (uint32_t)g_max_refs;
     SceAvcdecDecoderInfo info;
     memset(&info, 0, sizeof info);
-    r = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &info);
-    if (r < 0) { LOG("vdec: size query failed 0x%08X", r); vdec_global_term(); return r; }
-    g_dec_size = ALIGN_MB(info.frameMemSize);
+    int r = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &info);
+    if (r < 0) { LOG("vdec: size query failed 0x%08X", r); return r; }
+    *out = ALIGN_MB(info.frameMemSize);
+    return 0;
+}
+
+int vdec_global_init(VdecSource *v, int n)
+{
+    if (g_vdec_inited) return 0;
+    sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);   /* not required on every firmware; harmless */
+    int w = 0, h = 0, refs = 2, mw = 0, mh = 0;
+    for (int i = 0; i < n; i++) {
+        w = MAX(w, v[i].w); h = MAX(h, v[i].h);
+        if (v[i].m4v) { mw = MAX(mw, v[i].w); mh = MAX(mh, v[i].h); }
+        else refs = MAX(refs, MIN(v[i].refs + 1, 16));
+        v[i].ok = 1;
+    }
+    size_t dec = 0, psz = 0;
+    g_per_file = 0;
+    int r = avc_lib_open(w, h, refs);
+    if (r >= 0) {
+        psz = ALIGN_MB((size_t)g_max_w * (size_t)g_max_h * 4);
+        if ((r = avc_mem(&dec)) < 0) { vdec_global_term(); return r; }
+    } else {
+        /* no set-up for all of them: one for each, with a reference to spare or without */
+        int good = 0;
+        g_per_file = 1;
+        for (int i = 0; i < n; i++) {
+            size_t need = 0;
+            int most = MIN(MAX(v[i].refs + 1, 2), 16), least = v[i].refs > 0 ? MIN(v[i].refs, 16) : 2;
+            v[i].ok = 0;
+            for (int k = most; k >= least && !v[i].ok; k--)
+                if (avc_lib_open(v[i].w, v[i].h, k) >= 0) {
+                    if (avc_mem(&need) >= 0) { v[i].ok = 1; v[i].lib_refs = k; }
+                    avc_lib_close();
+                }
+            if (!v[i].ok) continue;
+            good++;
+            dec = MAX(dec, need);
+            psz = MAX(psz, ALIGN_MB((size_t)ALIGN16(v[i].w) * (size_t)ALIGN16(v[i].h) * 4));
+            LOG("vdec: %dx%d is set up on its own (%d refs, %u KB)", v[i].w, v[i].h, v[i].lib_refs, (unsigned)(need >> 10));
+        }
+        if (!good) return r;
+    }
+    g_dec_size = dec;
     g_dec_mem = dec_mem_alloc("vp_avcdec", g_dec_size);
-    size_t psz = ALIGN_MB((size_t)g_max_w * (size_t)g_max_h * 4);
     g_pic_mem = dec_mem_alloc("vp_avcpic", psz);
     if (g_dec_mem < 0 || g_pic_mem < 0) {
         LOG("vdec: no memory for the decoder (%u KB + %u KB)", (unsigned)(g_dec_size >> 10), (unsigned)(psz >> 10));
         vdec_global_term();
+        for (int i = 0; i < n; i++) v[i].ok = 0;
         return -1;
     }
     sceKernelGetMemBlockBase(g_dec_mem, &g_dec_base);
     sceKernelGetMemBlockBase(g_pic_mem, (void **)&g_pic_base);
-    LOG("vdec: hardware AVC decoder ready (%dx%d, %d refs, %u KB)", g_max_w, g_max_h, max_refs, (unsigned)(g_dec_size >> 10));
-    if (with_m4v && !g_m4v_inited) m4v_lib_init(max_w, max_h);
+    if (!g_per_file) LOG("vdec: hardware AVC decoder ready (%dx%d, %d refs, %u KB)", g_max_w, g_max_h, g_max_refs, (unsigned)(g_dec_size >> 10));
+    if (mw && !g_m4v_inited) m4v_lib_init(mw, mh);
     return 0;
+}
+
+/* before a source is decoded: the library set up for it, when each has its own */
+int vdec_use(const VdecSource *v)
+{
+    if (!g_per_file) return 0;
+    if (!v->ok) return -1;
+    if (g_vdec_inited && g_max_w == ALIGN16(v->w) && g_max_h == ALIGN16(v->h) && g_max_refs == v->lib_refs) return 0;
+    avc_lib_close();
+    return avc_lib_open(v->w, v->h, v->lib_refs);
 }
 
 void vdec_global_term(void)
@@ -143,9 +207,8 @@ void vdec_global_term(void)
     g_dec_mem = g_pic_mem = -1;
     if (g_m4v_inited) sceVideodecTermLibrary(TYPE_M4V);
     g_m4v_inited = 0;
-    if (!g_vdec_inited) return;
-    sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
-    g_vdec_inited = 0;
+    avc_lib_close();
+    g_per_file = 0;
 }
 
 typedef struct {

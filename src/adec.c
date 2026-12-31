@@ -2,6 +2,7 @@
  *   AT9            hardware (SceAtrac -> SceAudiodec AT9)
  *   MP3            hardware (SceAudiodec MP3); dr_mp3 only if the hardware refuses a stream (e.g. Layer I/II)
  *   AAC (MP4/M4A)  hardware (SceAudiodec AAC), raw access units, ADTS as a fallback
+ *   Opus (MP4)     libopus
  *   WAV            PCM 8/16/24/32-bit, float; MS / IMA ADPCM; MP3
  *   AVI            PCM, MP3, MS / IMA ADPCM
  *   OGG Vorbis     stb_vorbis
@@ -11,6 +12,7 @@
 #include "aacpos.h"
 #include "media.h"
 #include "mp4.h"
+#include "opusdec.h"
 
 #include <malloc.h>
 #include <math.h>
@@ -32,7 +34,7 @@
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "../third_party/stb_vorbis.c"
 
-enum { AF_WAV = 1, AF_AT9, AF_AT3, AF_MP3, AF_OGG, AF_AAC, AF_MP4PCM, AF_ADPCM };
+enum { AF_WAV = 1, AF_AT9, AF_AT3, AF_MP3, AF_OGG, AF_AAC, AF_MP4PCM, AF_ADPCM, AF_OPUS };
 
 struct AudioSrc {
     int fmt;
@@ -444,7 +446,9 @@ int adec_open(const char *path, AudioSrc **out, char *err, size_t errlen)
         if (!t->present) { snprintf(err, errlen, "%s", a->mp4.err[0] ? a->mp4.err : "the file has no audio track"); goto fail; }
         a->rate = t->sample_rate; a->ch = t->channels > 2 ? 2 : t->channels;
         a->total = (int64_t)((double)t->duration * a->rate / (t->timescale ? t->timescale : 1) + 0.5);
-        a->fmt = t->pcm_bpf ? AF_MP4PCM : AF_AAC;
+        a->fmt = t->opus ? AF_OPUS : t->pcm_bpf ? AF_MP4PCM : AF_AAC;
+        if (t->opus && t->n && t->s[0].dts < 0) a->total += (int64_t)((double)t->s[0].dts * a->rate / (t->timescale ? t->timescale : 1) - 0.5);   /* without the lead-in */
+        if (a->total < 1) a->total = 1;
     } else {
         fclose(f); f = NULL;
         a->buf = file_read_all(path, &a->len, 0);
@@ -475,6 +479,7 @@ const char *adec_codec_name(AudioSrc *a)
     case AF_OGG: return "Ogg Vorbis";
     case AF_AAC: return "AAC (hardware)";
     case AF_MP4PCM: return "PCM";
+    case AF_OPUS: return "Opus";
     case AF_ADPCM: return a->ima ? "IMA ADPCM" : "MS ADPCM";
     case AF_AT3: return a->atx ? "AT3plus (hardware)" : "AT3 (hardware)";
     default: return "?";
@@ -978,6 +983,28 @@ static int dec_aac(AudioSrc *a, Sink *s, volatile float *prog, volatile int *can
     return result;
 }
 
+typedef struct { Sink *s; volatile float *prog; volatile int *cancel; } OpusJob;
+
+static int64_t opus_first(const Sink *s) { return sink_done(s) || s->cur >= s->nr ? -1 : s->r[s->cur][0] > s->pos ? s->r[s->cur][0] : MAX(s->pos, 0); }
+
+static int64_t opus_put(void *user, int64_t pos, const int16_t *pcm, int frames)
+{
+    OpusJob *j = user;
+    j->s->pos = pos;
+    sink_put(j->s, pcm, frames, 2);
+    if (j->prog) *j->prog = (float)j->s->pos / (float)(j->s->end ? j->s->end : 1);
+    return *j->cancel ? -1 : opus_first(j->s);
+}
+
+static int dec_opus(AudioSrc *a, Sink *s, volatile float *prog, volatile int *cancel, char *err, size_t errlen)
+{
+    OpusJob j = { s, prog, cancel };
+    int bad = 0, r = opus_track_decode(&a->mp4, opus_first(s), opus_put, &j, &bad);
+    LOG("adec: Opus: %d channels, %d packets failed", a->mp4.audio.channels, bad);
+    if (r < 0) snprintf(err, errlen, "Opus decoding failed");
+    return r;
+}
+
 int adec_decode(AudioSrc *a, AudioCache *ac, const int64_t (*ranges)[2], int nr, volatile float *prog, volatile int *cancel, char *err, size_t errlen)
 {
     Sink s;
@@ -991,6 +1018,7 @@ int adec_decode(AudioSrc *a, AudioCache *ac, const int64_t (*ranges)[2], int nr,
     case AF_OGG: r = dec_ogg(a, &s, prog, cancel); break;
     case AF_AT9: mutex_lock(&g_at9_mtx); r = dec_at9(a, &s, prog, cancel, err, errlen); mutex_unlock(&g_at9_mtx); break;
     case AF_AAC: r = dec_aac(a, &s, prog, cancel, err, errlen); break;
+    case AF_OPUS: r = dec_opus(a, &s, prog, cancel, err, errlen); break;
     case AF_ADPCM: r = dec_adpcm(a, &s, prog, cancel); break;
     case AF_MP4PCM: r = dec_mp4pcm(a, &s, prog, cancel, err, errlen); break;
     case AF_AT3: mutex_lock(&g_at9_mtx); r = dec_at3(a, &s, prog, cancel, err, errlen); mutex_unlock(&g_at9_mtx); break;

@@ -73,7 +73,7 @@ Log: `ux0:data/vegplayer/log.txt`.
 
 | Kind | Formats | Decoder |
 |---|---|---|
-| Video | H.264 in MP4 / MOV / M4V (up to 1920×1088) | **hardware** (`sceAvcdec`) |
+| Video | H.264 in MP4 / MOV / M4V (the hardware takes about 18000 macroblocks: width × height / 256 × reference frames, so 1280×720 with 5, 1080×1080 with 3) | **hardware** (`sceAvcdec`) |
 | | MPEG-4 Part 2 (`mp4v`, e.g. PSP videos) in MP4 / MOV / M4V | **hardware** (`sceM4vdec`, undocumented: type 0x1002, library via `sceVideodecInitLibraryInternal`; worked out from the kernel side) |
 | | AVI (also OpenDML, over 1 GB, and files without an index): Xvid / DivX 4 and later, packed B-frames included | **hardware** (`sceM4vdec`) |
 | | AVI: H.264 (x264vfw) | **hardware** (`sceAvcdec`) |
@@ -81,6 +81,7 @@ Log: `ux0:data/vegplayer/log.txt`.
 | Pictures | PNG, JPEG, BMP, GIF (first frame), TGA, PSD, PNM, HDR | stb_image |
 | Audio | AT9 (`.at9`, RIFF) | **hardware** (`SceAtrac`) |
 | | AAC in MP4 / M4A | **hardware** (`sceAudiodec`) |
+| | Opus in MP4 / MOV | software (libopus) |
 | | uncompressed PCM in MP4 / MOV (`ipcm`, `fpcm`, `sowt`, `twos`, `lpcm`, `in24`, `in32`, `fl32`, `fl64`, `raw`) | in code |
 | | AVI sound: PCM, MP3, MS / IMA ADPCM; the same in WAV | MP3 **hardware**, the rest in code |
 | | MP3 | **hardware** (`sceAudiodec`); Layer I/II streams fall back to dr_mp3 |

@@ -71,8 +71,13 @@ void session_free_caches(void);
 
 /* ---- decoders */
 /* video: hardware H.264 (sceAvcdec) / MPEG-4 Part 2 (sceM4vdec) into the frame cache. need[k] = 1 for display frames
- * to keep. with_m4v: also set up the MPEG-4 decoder library. */
-int vdec_global_init(int max_w, int max_h, int max_refs, int with_m4v);
+ * to keep. */
+typedef struct {
+    int w, h, refs, m4v;           /* refs: as the stream says, 0 = unknown */
+    int ok, lib_refs;              /* out: the hardware takes it */
+} VdecSource;
+int vdec_global_init(VdecSource *v, int n);            /* < 0: none of them can be decoded */
+int vdec_use(const VdecSource *v);                     /* before each source's vdec_fill_cache */
 void vdec_global_term(void);
 struct Mp4File;
 int vdec_fill_cache(struct Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile float *progress, volatile int *cancel, char *err, size_t errlen);

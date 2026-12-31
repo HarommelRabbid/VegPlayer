@@ -1,5 +1,5 @@
 /* mp4.h - minimal ISO-BMFF (MP4/MOV/M4A) demuxer: sample tables of the first video track (H.264, or MPEG-4 Part 2)
- * and the first audio track (AAC, or uncompressed PCM), enough to feed the decoders. Portable C (stdio only). */
+ * and the first audio track (AAC, Opus, or uncompressed PCM), enough to feed the decoders. Portable C (stdio only). */
 #ifndef MP4_H
 #define MP4_H
 
@@ -38,6 +38,9 @@ typedef struct {
      * s[i].size bytes at s[i].offset, s[i].dts = first frame of the chunk */
     int pcm_bits, pcm_le, pcm_float, pcm_unsigned;
     int pcm_bpf;               /* bytes per frame (all channels); 0 = not PCM */
+    /* Opus (from the dOps box); two channels are decoded: the coded ones that are left and right */
+    int opus, opus_streams, opus_coupled, opus_gain, opus_skip;   /* gain: dB x 256; skip: lead-in frames at 48 kHz */
+    uint8_t opus_map[2];
     /* AVI (avi.c) */
     uint32_t sample_step;      /* one video frame's time in timescale units */
     int decode_order;          /* cts isn't known: H.264 pictures are taken in the order the decoder shows them */

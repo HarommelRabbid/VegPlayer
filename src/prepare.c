@@ -253,7 +253,7 @@ static int merge_ranges(Rng *r, int n, double gap)
 
 typedef struct {
     int media;
-    Mp4File mp4; int mp4_ok;
+    Mp4File mp4; VdecSource hw; int mp4_ok;
     uint8_t *need;            /* per display frame */
     int nneed;
     int cw, ch, lw, lh;       /* cached size: of the frames, of those only seen blurred */
@@ -284,7 +284,9 @@ static int video_worker(unsigned argc, void *argp)
             int m4v = vj->mp4.video.codec == 0x6D703476u;   /* 'mp4v': MPEG-4 Part 2 */
             int sw = swvideo_handles(&vj->mp4.video);
             const char *codec = sw ? swvideo_name(&vj->mp4.video) : m4v ? "MPEG-4" : "H.264";
-            if ((sw ? swvideo_fill_cache : vdec_fill_cache)(&vj->mp4, &m->vc, vj->need, &m->vprog, &g_prep.cancel, err, sizeof err) == 0) {
+            if (!sw && vdec_use(&vj->hw) < 0) {
+                snprintf(m->vmsg, sizeof m->vmsg, "video: the hardware decoder couldn't be set up (see log)");
+            } else if ((sw ? swvideo_fill_cache : vdec_fill_cache)(&vj->mp4, &m->vc, vj->need, &m->vprog, &g_prep.cancel, err, sizeof err) == 0) {
                 /* frames that failed: point them at the nearest decoded neighbour */
                 VideoCache *vc = &m->vc;
                 int last = -1;
@@ -443,7 +445,7 @@ int prepare_start(void)
     free(g_vjobs);
     g_vjobs = calloc((size_t)(p->nmedia ? p->nmedia : 1), sizeof(VJob));
     g_nvjobs = 0;
-    int max_w = 0, max_h = 0, max_refs = 2, nm4v = 0, nhw = 0;
+    int nhw = 0;
     double need_bytes4 = 0;     /* bytes at full (screen-capped) size, RGBA */
     int max_cw[64] = { 0 };
     (void)max_cw;
@@ -491,24 +493,33 @@ int prepare_start(void)
         vj->full4 = (double)vj->sel.nfull * (((vj->cw + 7) & ~7) * vj->ch + (vc->want_q ? ((QUARTER(vj->cw) + 7) & ~7) * QUARTER(vj->ch) : 0)) * 4;
         vj->low4 = (double)vj->sel.nlow * (((vj->lw + 7) & ~7) * vj->lh) * 4;
         need_bytes4 += vj->full4 + vj->low4;
-        if (!swvideo_handles(t)) { max_w = MAX(max_w, t->width); max_h = MAX(max_h, t->height); nhw++; }
-        if (t->max_ref_frames + 1 > max_refs) max_refs = t->max_ref_frames + 1;
-        if (t->codec == 0x6D703476u) nm4v++;
+        if (!swvideo_handles(t)) nhw++;
         LOG("%s: %dx%d, %u frames, %.2f s, %d needed + %d small (blurred or hidden) at %.2f, refs %d", vm->name, t->width, t->height, t->n, vc->duration,
             vj->sel.nfull, vj->sel.nlow, vj->sel.low, t->max_ref_frames);
         g_nvjobs++;
     }
-    if (max_refs > 16) max_refs = 16;
-
     /* 2. the hardware decoder's memory first (physically contiguous), then the frame-cache arenas */
-    if (nhw && vdec_global_init(max_w, max_h, max_refs, nm4v > 0) < 0) {
-        for (int j = 0; j < g_nvjobs; j++) {
-            if (swvideo_handles(&g_vjobs[j].mp4.video)) continue;
-            snprintf(g_s.m[g_vjobs[j].media].vmsg, sizeof g_s.m[0].vmsg, "video: hardware decoder unavailable (%dx%d, see log)", max_w, max_h);
+    VdecSource *vs = nhw ? calloc((size_t)nhw, sizeof *vs) : NULL;
+    if (nhw) {
+        for (int j = 0, k = 0; j < g_nvjobs && vs; j++) {
+            const Mp4Track *t = &g_vjobs[j].mp4.video;
+            if (swvideo_handles(t)) continue;
+            vs[k].w = t->width; vs[k].h = t->height; vs[k].refs = t->max_ref_frames; vs[k].m4v = t->codec == 0x6D703476u;
+            k++;
+        }
+        int none = !vs || vdec_global_init(vs, nhw) < 0;
+        for (int j = 0, k = 0; j < g_nvjobs; j++) {
+            const Mp4Track *t = &g_vjobs[j].mp4.video;
+            if (swvideo_handles(t)) continue;
+            if (vs) g_vjobs[j].hw = vs[k++];
+            if (!none && g_vjobs[j].hw.ok) continue;
+            snprintf(g_s.m[g_vjobs[j].media].vmsg, sizeof g_s.m[0].vmsg, "video: the hardware decoder doesn't take %dx%d with %d reference frames (see log)",
+                     t->width, t->height, t->max_ref_frames);
             mp4_close(&g_vjobs[j].mp4); g_vjobs[j].mp4_ok = 0;
             g_vjobs[j].nneed = 0; g_vjobs[j].full4 = g_vjobs[j].low4 = 0;
             memset(g_vjobs[j].need, 0, (size_t)g_s.m[g_vjobs[j].media].vc.nframes);
         }
+        free(vs);
     }
     size_t want = (size_t)(g_cfg.cache_mb > 0 ? g_cfg.cache_mb : 176) << 20;
     size_t images_reserve = 16u << 20;

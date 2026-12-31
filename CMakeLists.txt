@@ -37,6 +37,7 @@ add_executable(${PROJECT_NAME}
   src/sharptext.c
   src/vdec.c
   src/adec.c
+  src/opusdec.c
   src/image.c
   src/prepare.c
   src/text.c
@@ -79,6 +80,7 @@ target_link_libraries(${PROJECT_NAME}
   vita2d
   vitashark
   SceShaccCgExt
+  opus                # Opus sound of MP4 files
   taihen_stub
   SceShaccCg_stub
   freetype

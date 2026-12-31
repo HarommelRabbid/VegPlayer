@@ -219,6 +219,26 @@ static void parse_esds(Mp4Track *t, const uint8_t *p, uint32_t len)
     }
 }
 
+/* OpusSpecificBox: the fields of an Opus header, big-endian */
+static void parse_dops(Mp4Track *t, const uint8_t *p, uint32_t len)
+{
+    if (len < 11 || p[0] != 0) return;
+    int ch = p[1], streams = 1, coupled = ch > 1;
+    uint8_t l = 0, r = ch > 1;
+    if (p[10]) {      /* more than stereo: which coded channel each speaker takes */
+        if (ch < 1 || len < 13u + (uint32_t)ch) return;
+        streams = p[11]; coupled = p[12];
+        l = p[13];
+        /* left and right: the first two of 2 and 4 speakers, else the centre stands between them (Vorbis order) */
+        r = ch == 1 ? l : p[13 + (p[10] == 1 && ch != 2 && ch != 4 ? 2 : 1)];
+    } else if (ch < 1 || ch > 2) return;
+    if (streams < 1 || coupled > streams || streams + coupled > 255) return;
+    if ((l != 255 && l >= streams + coupled) || (r != 255 && r >= streams + coupled)) return;
+    t->opus = 1; t->opus_streams = streams; t->opus_coupled = coupled; t->opus_map[0] = l; t->opus_map[1] = r;
+    t->opus_skip = be16(p + 2); t->opus_gain = (int16_t)be16(p + 8);
+    t->channels = ch;
+}
+
 /* scan child boxes of a sample entry for avcC / esds (esds may sit inside a 'wave' box) */
 static void scan_entry_children(Mp4Track *t, const uint8_t *p, uint32_t len)
 {
@@ -228,6 +248,7 @@ static void scan_entry_children(Mp4Track *t, const uint8_t *p, uint32_t len)
         if (sz < 8 || q + sz > len) break;
         if (ty == FOURCC('a', 'v', 'c', 'C')) parse_avcc(t, p + q + 8, sz - 8);
         else if (ty == FOURCC('e', 's', 'd', 's')) parse_esds(t, p + q + 8, sz - 8);
+        else if (ty == FOURCC('d', 'O', 'p', 's')) parse_dops(t, p + q + 8, sz - 8);
         else if (ty == FOURCC('w', 'a', 'v', 'e')) scan_entry_children(t, p + q + 8, sz - 8);
         else if (ty == FOURCC('p', 'c', 'm', 'C') && sz >= 14) {   /* ISO 23003-5: format flags (bit 0 little-endian), bits */
             t->pcm_le = p[q + 12] & 1;
@@ -260,7 +281,7 @@ static int parse_stsd(Mp4Track *t, const uint8_t *p, uint64_t len, int video)
     } else {
         int pcm = 1;
         switch (fmt) {
-        case FOURCC('m', 'p', '4', 'a'): pcm = 0; break;
+        case FOURCC('m', 'p', '4', 'a'): case FOURCC('O', 'p', 'u', 's'): pcm = 0; break;
         case FOURCC('i', 'p', 'c', 'm'): case FOURCC('f', 'p', 'c', 'm'): case FOURCC('s', 'o', 'w', 't'): case FOURCC('t', 'w', 'o', 's'): case FOURCC('l', 'p', 'c', 'm'):
         case FOURCC('i', 'n', '2', '4'): case FOURCC('i', 'n', '3', '2'): case FOURCC('f', 'l', '3', '2'): case FOURCC('f', 'l', '6', '4'):
         case FOURCC('r', 'a', 'w', ' '): break;
@@ -293,6 +314,10 @@ static int parse_stsd(Mp4Track *t, const uint8_t *p, uint64_t len, int video)
         }
         uint32_t skip = 28 + (ver == 1 ? 16 : ver == 2 ? 36 : 0);
         if (skip < el) scan_entry_children(t, e + skip, el - skip);   /* esds, or pcmC / enda */
+        if (fmt == FOURCC('O', 'p', 'u', 's')) {
+            if (!t->opus) return -2;
+            t->sample_rate = 48000;
+        }
         if (!t->sample_rate || !t->channels) return -1;
         if (pcm) {
             if (t->pcm_bits != 8 && t->pcm_bits != 16 && t->pcm_bits != 24 && t->pcm_bits != 32 && t->pcm_bits != 64) return -2;
@@ -428,6 +453,11 @@ static int build_samples(Mp4Track *t, TrakTmp *k)
     /* edit list: the first presented sample at 0 (media start skipped), after any leading empty edit */
     int64_t sh = edit_shift(k, k->timescale ? k->timescale : 1000);
     if (sh) for (uint32_t i = 0; i < t->n; i++) { t->s[i].cts += sh; t->s[i].dts += sh; }
+    /* Opus: the lead-in, when no edit list takes it off */
+    if (t->opus && !k->has_elst) {
+        int64_t lead = (int64_t)((double)t->opus_skip * (k->timescale ? k->timescale : 48000) / 48000 + 0.5);
+        for (uint32_t i = 0; i < t->n; i++) { t->s[i].cts -= lead; t->s[i].dts -= lead; }
+    }
     /* sync samples */
     if (k->stss && k->stss_n >= 8) {
         uint32_t ns = be32(k->stss + 4);
