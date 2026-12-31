@@ -513,8 +513,8 @@ int prepare_start(void)
             if (swvideo_handles(t)) continue;
             if (vs) g_vjobs[j].hw = vs[k++];
             if (!none && g_vjobs[j].hw.ok) continue;
-            snprintf(g_s.m[g_vjobs[j].media].vmsg, sizeof g_s.m[0].vmsg, "video: the hardware decoder doesn't take %dx%d with %d reference frames (see log)",
-                     t->width, t->height, t->max_ref_frames);
+            snprintf(g_s.m[g_vjobs[j].media].vmsg, sizeof g_s.m[0].vmsg, ((t->width + 15) / 16) * ((t->height + 15) / 16) > 3600 ? "video: %dx%d is too large for the hardware decoder (at most 1280x720 or as many pixels)"
+                     : "video: the hardware decoder doesn't take this %dx%d video (see log)", t->width, t->height);
             mp4_close(&g_vjobs[j].mp4); g_vjobs[j].mp4_ok = 0;
             g_vjobs[j].nneed = 0; g_vjobs[j].full4 = g_vjobs[j].low4 = 0;
             memset(g_vjobs[j].need, 0, (size_t)g_s.m[g_vjobs[j].media].vc.nframes);

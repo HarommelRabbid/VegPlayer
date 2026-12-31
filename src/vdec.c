@@ -97,8 +97,9 @@ static void avc_lib_close(void)
     g_vdec_inited = 0;
 }
 
-/* AVC library for pictures up to w x h with this many references. It takes about 18000 macroblocks of pictures in all
- * (1280x720 with 5, 832x1088 with 5; measured by others over every size) and refuses more as an invalid parameter. */
+/* AVC library for pictures up to w x h with this many references. It takes 3600 macroblocks at most (1280x720,
+ * 960x960, 832x1088), at most 1920 wide and 1088 high, and refuses more as an invalid parameter: measured by others over
+ * every size with 5 references, and 1080x1080 is refused with 3 as well. */
 static int avc_lib_open(int w, int h, int refs)
 {
     SceVideodecQueryInitInfoHwAvcdec init;
