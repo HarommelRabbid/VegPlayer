@@ -102,6 +102,7 @@ int image_load_to_cache(const char *path, VideoCache *vc, int max_w, int max_h, 
 
 /* shared downscaler: RGBA8888 rows -> cache image (box filter) */
 void downscale_rgba(const uint8_t *src, int src_pitch_bytes, int sw, int sh, GpuImage *dst, int keep_alpha, uint8_t *scratch);
+void downscale_cached(const uint8_t *src, int src_pitch_bytes, int sw, int sh, GpuImage *dst, uint8_t *scratch);   /* from ordinary memory, opaque */
 #define QUARTER(n) ((n) / 4 > 8 ? (n) / 4 : 8)   /* size of the quarter-size copy */
 size_t downscale_scratch_size(int sw, int sh, int dw, int dh);
 

@@ -1,6 +1,6 @@
 /* scale.c - box-filter downscaler from RGBA8888 (decoder output / decoded pictures) to a cache image.
- * Portable: only touches memory. Source rows are first copied into a cached scratch buffer because the
- * hardware decoder writes to uncached memory, where strided per-pixel reads are slow. */
+ * Portable: only touches memory. Source rows in uncached memory (the hardware decoder writes there) are first copied into a
+ * cached scratch buffer, because strided per-pixel reads are slow there. */
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -11,49 +11,67 @@
 size_t downscale_scratch_size(int sw, int sh, int dw, int dh)
 {
     (void)sh; (void)dh;
-    return (size_t)MAXK * (size_t)sw * 4 + (size_t)dw * MAXK * sizeof(int) + 64;
+    return (size_t)MAXK * (size_t)sw * 4 + (size_t)dw * MAXK * sizeof(int) + (size_t)dw * 4 + 64;
 }
 
 static inline int kfor(double span) { int k = (int)(span + 0.5); return k < 1 ? 1 : k > MAXK ? MAXK : k; }
 
-void downscale_rgba(const uint8_t *src, int pitch, int sw, int sh, GpuImage *dst, int keep_alpha, uint8_t *scratch)
+/* from ordinary (cached) memory when `cached`, else through the scratch buffer */
+static void downscale(const uint8_t *src, int pitch, int sw, int sh, GpuImage *dst, int keep_alpha, uint8_t *scratch, int cached)
 {
     int dw = dst->w, dh = dst->h;
     double rx = (double)sw / dw, ry = (double)sh / dh;
     int kx = kfor(rx), ky = kfor(ry);
-    uint8_t *rows = scratch;
     int *xs = (int *)(((uintptr_t)(scratch + (size_t)MAXK * sw * 4) + 15) & ~(uintptr_t)15);
+    uint32_t *line = (uint32_t *)(xs + dw * kx);      /* a finished row: the image's memory likes long writes */
     for (int x = 0; x < dw; x++)
         for (int j = 0; j < kx; j++) {
             int sx = (int)((x + (j + 0.5) / kx) * rx);
-            xs[x * kx + j] = (sx < 0 ? 0 : sx >= sw ? sw - 1 : sx) * 4;
+            xs[x * kx + j] = sx < 0 ? 0 : sx >= sw ? sw - 1 : sx;
         }
-    const uint32_t inv = 65536u / (uint32_t)(kx * ky);
+    const uint32_t inv = 65536u / (uint32_t)(kx * ky), solid = keep_alpha ? 0 : 255u << 24;
     for (int y = 0; y < dh; y++) {
+        const uint32_t *row[MAXK];
         for (int j = 0; j < ky; j++) {
             int sy = (int)((y + (j + 0.5) / ky) * ry);
             sy = sy < 0 ? 0 : sy >= sh ? sh - 1 : sy;
-            memcpy(rows + (size_t)j * sw * 4, src + (size_t)sy * (size_t)pitch, (size_t)sw * 4);
+            const uint8_t *s = src + (size_t)sy * (size_t)pitch;
+            if (!cached) { uint8_t *r = scratch + (size_t)j * sw * 4; memcpy(r, s, (size_t)sw * 4); s = r; }
+            row[j] = (const uint32_t *)s;
+        }
+        if (kx * ky == 1) for (int x = 0; x < dw; x++) line[x] = row[0][xs[x]] | solid;
+        else for (int x = 0; x < dw; x++) {
+            uint32_t rb = 0, ga = 0;         /* two channels in one word: at most 16 x 255 each */
+            const int *xx = xs + x * kx;
+            for (int j = 0; j < ky; j++)
+                for (int i = 0; i < kx; i++) {
+                    uint32_t p = row[j][xx[i]];
+                    rb += p & 0xFF00FF; ga += p >> 8 & 0xFF00FF;
+                }
+            line[x] = ((rb & 0xFFFF) * inv >> 16) | ((ga & 0xFFFF) * inv >> 16) << 8 | ((rb >> 16) * inv >> 16) << 16 | ((ga >> 16) * inv >> 16) << 24 | solid;
         }
         uint8_t *out = (uint8_t *)dst->data + (size_t)y * (size_t)dst->stride * (size_t)dst->bpp;
-        for (int x = 0; x < dw; x++) {
-            uint32_t r = 0, g = 0, b = 0, a = 0;
-            const int *xx = xs + x * kx;
-            for (int j = 0; j < ky; j++) {
-                const uint8_t *row = rows + (size_t)j * sw * 4;
-                for (int i = 0; i < kx; i++) {
-                    const uint8_t *p = row + xx[i];
-                    r += p[0]; g += p[1]; b += p[2]; a += p[3];
-                }
-            }
-            r = (r * inv) >> 16; g = (g * inv) >> 16; b = (b * inv) >> 16; a = (a * inv) >> 16;
-            if (dst->bpp == 2) {
-                ((uint16_t *)out)[x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
-            } else {
-                ((uint32_t *)out)[x] = r | g << 8 | b << 16 | (keep_alpha ? a : 255u) << 24;
+        if (dst->bpp == 2) {
+            uint16_t *o = (uint16_t *)line;   /* in place: half the size, never ahead of the reading */
+            for (int x = 0; x < dw; x++) {
+                uint32_t p;
+                memcpy(&p, line + x, 4);
+                uint16_t v = (uint16_t)((p >> 3 & 31) << 11 | (p >> 10 & 63) << 5 | (p >> 19 & 31));
+                memcpy(o + x, &v, 2);
             }
         }
+        memcpy(out, line, (size_t)dw * (size_t)dst->bpp);
     }
+}
+
+void downscale_rgba(const uint8_t *src, int pitch, int sw, int sh, GpuImage *dst, int keep_alpha, uint8_t *scratch)
+{
+    downscale(src, pitch, sw, sh, dst, keep_alpha, scratch, 0);
+}
+
+void downscale_cached(const uint8_t *src, int pitch, int sw, int sh, GpuImage *dst, uint8_t *scratch)
+{
+    downscale(src, pitch, sw, sh, dst, 0, scratch, 1);
 }
 
 /* ------------------------------------------------------------------ colour matrices */

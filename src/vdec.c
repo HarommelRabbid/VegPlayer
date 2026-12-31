@@ -14,6 +14,7 @@
 #include "media.h"
 #include "framesel.h"
 #include "mp4.h"
+#include "shrink.h"
 
 #include <malloc.h>
 #include <stdio.h>
@@ -293,6 +294,8 @@ typedef struct {
     int *pending; int npending;     /* display indices fed to the decoder, not yet output */
     int next_slot[2];               /* full-size frames, small ones */
     uint8_t *scratch;
+    Shrink *shrink;                 /* does it on other cores, or NULL */
+    uint64_t t_keep;                /* time spent handing frames over, us */
     int src_w, src_h;
     int produced;
     int by_order;                   /* the indices are only an order (H.264 in AVI): pictures take them as they come */
@@ -321,8 +324,14 @@ static void got_picture(Ctx *c, Dec *d, const SceAvcdecPicture *pic)
     int low = (c->need[k] & NEED_LOW) != 0;
     if (c->next_slot[low] >= (low ? vc->nimg : MIN(vc->nfull, vc->nimg))) return;
     int s = c->next_slot[low]++;
-    downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, &vc->img[s], 0, c->scratch);
-    if (vc->imgq && vc->imgq[s].data) downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, &vc->imgq[s], 0, c->scratch);
+    uint64_t t0 = time_us();
+    GpuImage *q = vc->imgq && vc->imgq[s].data ? &vc->imgq[s] : NULL;
+    if (c->shrink) shrink_put(c->shrink, d->pic, d->pitch * 4, &vc->img[s], q);
+    else {
+        downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, &vc->img[s], 0, c->scratch);
+        if (q) downscale_rgba(d->pic, d->pitch * 4, c->src_w, c->src_h, q, 0, c->scratch);
+    }
+    c->t_keep += time_us() - t0;
     vc->slot[k] = s;
     c->produced++;
 }
@@ -414,7 +423,9 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
     int total_need = 0;
     for (int k = 0; k < n; k++) total_need += need[k] ? 1 : 0;
     int pos = -1;          /* next sample to feed (decode order), -1 = not started */
-    int errors = 0, result = 0;
+    int errors = 0, result = 0, fed = 0;
+    uint64_t t_start = time_us(), t_dec = 0;
+    c.shrink = shrink_new(w, h, vc->cache_w, vc->cache_h);
     while (!*cancel) {
         /* next wanted frame */
         int kt = -1;
@@ -454,7 +465,10 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
             SceAvcdecArrayPicture arr;
             pic_setup(&d, &pic, &pp, &arr);
             pending_add(&c, disp_of[pos]);
+            uint64_t t0 = time_us();
             int r = codec->decode(&d.ctrl, &au, &arr);
+            t_dec += time_us() - t0;
+            fed++;
             if (r < 0) {
                 errors++;
                 if (errors < 8) LOG("vdec: %s decode error 0x%08X at sample %d", codec->name, r, pos);
@@ -477,7 +491,9 @@ int vdec_fill_cache(Mp4File *mf, VideoCache *vc, const uint8_t *need, volatile f
     }
     drain(&c, &d);
     dec_destroy(&d);
-    LOG("vdec: %s: kept %d of %d needed frames (%d errors)", codec->name, c.produced, total_need, errors);
+    shrink_free(c.shrink);
+    LOG("vdec: %s: kept %d of %d needed frames (%d errors) in %.1f s: %d frames decoded in %.1f s, %.1f s to hand them over%s", codec->name, c.produced,
+        total_need, errors, (double)(time_us() - t_start) / 1e6, fed, (double)t_dec / 1e6, (double)c.t_keep / 1e6, c.shrink ? "" : " (on one core)");
     free(disp_of); free(samp_of); free(pend); free(es); free(raw); free(c.scratch);
     if (!c.produced && result == 0) { snprintf(err, errlen, "no frames could be decoded"); result = -1; }
     return result;
